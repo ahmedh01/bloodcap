@@ -116,7 +116,7 @@ priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Eng
     a.playing = false
     a.sheet = .Closed
     let id = new_take_id(a.p)
-    a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, spot: panel_spot() })
+    a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, spot: panel_spot(), keys: Engine.keys_on() == 1u32 })
     // Ask for the microphone and camera during the countdown, not over the recording.
     if a.cfg.mic && Engine.perm(1u32) == 0u32 { Engine.perm_request(1u32) }
     if a.cfg.camera.len() > 0 && Engine.perm(2u32) == 0u32 { Engine.perm_request(2u32) }
@@ -362,6 +362,8 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
 
 /// One turn of everything that is not drawing. Returns a new video frame, or 0.
 priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } {
+    // One press a turn, so a second press sees what the first one did.
+    if a.rec is .Some(r) { if r.pressed(Engine.keys_next()) is .Some(m) { a.todo.push(move m) } }
     let work = std.mem.replace<Vec<Msg>>(mut a.todo, [])
     for m in move work {
         let bad: Option<str> = try { a.perform(mut d, move m)?; .None } catch { e => .Some(e.message.clone()) }
@@ -374,7 +376,10 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
             a.sources = .Some(s)
         }
     }
-    a.tend_recording(mut d)
+    if a.rec is .Some(_) {
+        a.tend_recording(mut d)
+        if a.rec is .None { Engine.keys_off() }
+    }
     a.tend_hearing(mut d)
     if a.exporting is .Some(_) {
         let x = Engine.export_progress()

@@ -90,3 +90,12 @@ test "a zoom given in timeline seconds lands on the take under it" {
     let _ = p.zoom_on_timeline(10.5, 11.0, 2.0, .Some((0.2, 0.3)))?
     assert close(p.takes[1].zooms[0].start, 1.0) && close(p.takes[1].zooms[0].end, 2.0)
 }
+
+test "shortcuts do what the recording can do right now" {
+    let r = Recording { id: "take-1", dir: "", at: .None, begin_ns: 0 }
+    assert r.pressed(1) is .None && r.pressed(2) is .Some(.DropRecord)
+    r.begun = true
+    assert r.pressed(0) is .None && r.pressed(1) is .Some(.PauseRecord) && r.pressed(2) is .Some(.StopRecord)
+    r.stopping = true
+    assert r.pressed(1) is .None && r.pressed(2) is .None
+}

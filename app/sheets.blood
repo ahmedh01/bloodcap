@@ -78,6 +78,7 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
             choice(mut v, "where", ["At the end", "At the playhead (${clock(a.playhead)})"], if a.at_playhead { 1 } else { 0 }) { i => Msg.AtPlayhead { on: i == 1 } }
         }
         flip(mut v, "agents", "Let AI agents start and stop recordings", a.agents_record, .AgentsRecord)
+        say(mut v, "keys", "In any app: $PAUSE_KEYS pauses and resumes, $STOP_KEYS stops.", 12.0, ui.FACE_REGULAR, MUTED)
         v.row("b", ui.Box { gap: 10.0 }) { mut v =>
             press(mut v, "go", "record.circle", "Start recording", true, .Fill, 38.0, .Primary, .Record)
             press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
@@ -115,7 +116,9 @@ priv fn export_card(a: App, mut v: ui.View<Msg>) {
 }
 
 pub const HUD_W: f32 = 60.0
-pub const HUD_H: f32 = 238.0
+pub const PAUSE_KEYS: str = "⌃⌥⌘P"
+pub const STOP_KEYS: str = "⌃⌥⌘S"
+pub const HUD_H: f32 = 266.0
 
 /// The recording panel: a slim column that sits at the edge of the screen. Anywhere that is not
 /// a button drags it.
@@ -149,7 +152,9 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
                 return
             }
             press(mut v, "pause", if r.paused { "play.fill" } else { "pause.fill" }, if r.paused { "Resume" } else { "Pause" }, false, .Fill, 40.0, .Quiet, .PauseRecord)
+            if r.keys { say(mut v, "pause key", PAUSE_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
             press(mut v, "stop", "stop.fill", "Stop recording", false, .Fill, 40.0, .Primary, .StopRecord)
+            if r.keys { say(mut v, "stop key", STOP_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
             press(mut v, "drop", if r.sure { "trash.fill" } else { "trash" }, if r.sure { "Press again to delete this recording" } else { "Delete this recording" }, false, .Fill, 32.0, if r.sure { .On } else { .Bare }, .DropRecord)
         }
     }

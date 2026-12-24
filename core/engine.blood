@@ -36,6 +36,9 @@ pub extern service Engine {
     fn panel_y(w: f64, h: f64) -> f64 = "bs_panel_y"
     fn panel_grab() = "bs_panel_grab"
     fn panel_drag() -> u32 = "bs_panel_drag"
+    fn keys_on() -> u32 = "bs_keys_on"
+    fn keys_off() = "bs_keys_off"
+    fn keys_next() -> u32 = "bs_keys_next"
     fn pump(seconds: f64) = "bs_pump"
 }
 

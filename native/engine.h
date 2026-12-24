@@ -53,4 +53,8 @@ double   bs_panel_x(double w, double h); // where the recording panel opens, in 
 double   bs_panel_y(double w, double h);
 void     bs_panel_grab(void);            // the mouse went down on the panel
 uint32_t bs_panel_drag(void);            // follow the mouse; 0 once it is released
+// Control-Option-Command P and S, in any app, only while recording
+uint32_t bs_keys_on(void);   // 1 when both are ours
+void     bs_keys_off(void);
+uint32_t bs_keys_next(void); // the oldest press not yet handed over: 1 pause or resume, 2 stop, 0 none
 void     bs_pump(double seconds); // serves the main run loop when no window does

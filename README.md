@@ -23,6 +23,7 @@ Projects live in `~/Movies/BloodCap`.
 | --- | --- |
 | Record another clip | Record a clip, or Cmd-R. Choose the end or the playhead |
 | Pause and resume | The small panel at the right edge while recording. Drag it anywhere; it stays there next time |
+| Pause or stop from any app | Control-Option-Command-P pauses and resumes, Control-Option-Command-S stops. Only while recording |
 | Reorder, trim | Drag a clip, or its edges |
 | Split, zoom, delete | S, Z, Backspace |
 | Play | Space |

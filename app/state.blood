@@ -105,6 +105,18 @@ pub struct Recording {
     /// Where the panel opens on screen. Dragging it does not change this.
     pub spot: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
     pub moving: bool = false
+    /// The pause and stop shortcuts are ours, so the panel can show them.
+    pub keys: bool = false
+}
+
+/// What a shortcut pressed in any app does now. Stop during the countdown cancels, as the panel does.
+pub fn Recording.pressed(r: Recording, key: u32) -> Option<Msg> {
+    if r.stopping { return .None }
+    match key {
+        1 => if r.begun { .Some(.PauseRecord) } else { .None }
+        2 => .Some(if r.begun { .StopRecord } else { .DropRecord })
+        _ => .None
+    }
 }
 
 pub struct App {
