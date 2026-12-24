@@ -1,0 +1,183 @@
+/// Blood's side of `native/engine.h`.
+namespace studio
+
+pub extern service Engine {
+    fn perm(kind: u32) -> u32 = "bs_perm"
+    fn perm_request(kind: u32) = "bs_perm_request"
+    fn sources(mut out: [u8]) -> u64 = "bs_sources"
+    fn sources_refresh() = "bs_sources_refresh"
+    fn rec_start(json: [u8]) -> i32 = "bs_rec_start"
+    fn rec_warm(camera: [u8]) = "bs_rec_warm"
+    fn rec_cool() = "bs_rec_cool"
+    fn rec_pause() = "bs_rec_pause"
+    fn rec_resume() = "bs_rec_resume"
+    fn rec_stop() = "bs_rec_stop"
+    fn rec_status(mut out: [u8]) -> u64 = "bs_rec_status"
+    fn probe(path: [u8], mut out: [u8]) -> u64 = "bs_probe"
+    fn preview_load(json: [u8], frames: [f32], max_side: u32) -> i32 = "bs_preview_load"
+    fn preview_play() = "bs_preview_play"
+    fn preview_pause() = "bs_preview_pause"
+    fn preview_seek(t: f64) = "bs_preview_seek"
+    fn preview_time() -> f64 = "bs_preview_time"
+    fn preview_playing() -> u32 = "bs_preview_playing"
+    fn preview_frame() -> u64 = "bs_preview_frame"
+    fn export_start(json: [u8], frames: [f32], out: [u8]) -> i32 = "bs_export_start"
+    fn export_progress() -> f64 = "bs_export_progress"
+    fn export_error(mut out: [u8]) -> u64 = "bs_export_error"
+    fn export_cancel() = "bs_export_cancel"
+    fn still(json: [u8], frames: [f32], t: f64, max_side: u32, out: [u8]) -> i32 = "bs_still"
+    fn transcribe_start(path: [u8]) -> i32 = "bs_transcribe_start"
+    fn transcribe_sound(from: u64, mut out: [f32]) -> u64 = "bs_transcribe_sound"
+    fn transcribe_poll(mut out: [u8]) -> u64 = "bs_transcribe_poll"
+    fn pick_video(mut out: [u8]) -> u64 = "bs_pick_video"
+    fn reveal(path: [u8]) = "bs_reveal"
+    fn png(px: [u8], w: u32, h: u32, out: [u8]) -> i32 = "bs_png"
+    fn panel_x(w: f64, h: f64) -> f64 = "bs_panel_x"
+    fn panel_y(w: f64, h: f64) -> f64 = "bs_panel_y"
+    fn panel_grab() = "bs_panel_grab"
+    fn panel_drag() -> u32 = "bs_panel_drag"
+    fn pump(seconds: f64) = "bs_pump"
+}
+
+@derive(std.Json)
+pub struct RecConfig {
+    pub dir: str
+    pub display: u64 = 0
+    pub window: u64 = 0
+    pub mic: bool = true
+    pub system: bool = false
+    pub camera: str = ""
+    /// Synthetic picture instead of the screen, for tests.
+    pub synthetic: bool = false
+    pub label: str = ""
+    pub hue: u64 = 0
+}
+
+@derive(std.Json)
+pub struct RecStatus { pub state: str, pub seconds: f64, pub error: str, pub width: u64, pub height: u64, pub camera: bool }
+
+@derive(std.Json)
+pub struct Source { pub id: u64, pub name: str, pub title: str = "", pub w: u64, pub h: u64 }
+
+@derive(std.Json)
+pub struct Camera { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct Sources { pub displays: Vec<Source>, pub windows: Vec<Source>, pub cameras: Vec<Camera>, pub error: str }
+
+@derive(std.Json)
+pub struct Media { pub duration: f64, pub width: u64, pub height: u64, pub audio_tracks: u64 }
+
+@derive(std.Json)
+pub struct Heard { pub words: Vec<Word> = [], pub error: str = "" }
+
+priv const REPLY_CAP: u64 = 8388608
+
+priv fn to_text(mut b: std.bytes.Bytes, n: u64) -> str { std.bytes.to_str(b.view_of()[0..n]) ?? "" }
+
+pub fn rec_status() -> RecStatus needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.rec_status(mut b.slice_mut(0, 4096))
+    std.json.decode<RecStatus>(to_text(mut b, n)) ?? RecStatus { state: "failed", seconds: 0.0, error: "The recorder did not answer.", width: 0, height: 0, camera: false }
+}
+
+/// `.None` while the system is still listing.
+pub fn sources() -> Option<Sources> needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(262144)
+    let n = Engine.sources(mut b.slice_mut(0, 262144))
+    if n == 0 { return .None }
+    (try std.json.decode<Sources>(to_text(mut b, n))).ok()
+}
+
+pub fn probe(path: str) -> Media needs { Engine } fails { EditError } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.probe(path, mut b.slice_mut(0, 4096))
+    std.json.decode<Media>(to_text(mut b, n)) ?? fail EditError { message: "That file has no video: $path" }
+}
+
+pub fn export_error() -> str needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.export_error(mut b.slice_mut(0, 4096))
+    to_text(mut b, n)
+}
+
+pub fn pick_video() -> Option<str> needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.pick_video(mut b.slice_mut(0, 4096))
+    if n == 0 { .None } else { .Some(to_text(mut b, n)) }
+}
+
+/// The voice that was just transcribed.
+pub fn transcribe_sound() -> Vec<f32> needs { Engine } {
+    let out: Vec<f32> = []
+    let part: Vec<f32> = []
+    for _ in 0..16384u64 { part.push(0.0) }
+    loop {
+        let n = Engine.transcribe_sound(out.len(), mut part)
+        if n == 0 { return out }
+        for i in 0..n { out.push(part[i]) }
+    }
+}
+
+pub fn transcribe_poll() -> Option<Heard> needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(REPLY_CAP)
+    let n = Engine.transcribe_poll(mut b.slice_mut(0, REPLY_CAP))
+    if n == 0 { return .None }
+    .Some(std.json.decode<Heard>(to_text(mut b, n)) ?? Heard { error: "The transcript could not be read." })
+}
+
+/// An id nobody has used in this project yet.
+pub fn new_take_id(p: Project) -> str {
+    let n = p.takes.len() + 1
+    while p.take_index("take-$n") is .Some(_) { n += 1 }
+    "take-$n"
+}
+
+/// Describes a finished recording from the files the recorder left in its folder.
+pub fn finished_take(dir: str, id: str, name: str) -> Take needs { Engine, std.sys.Fs } fails { EditError } {
+    let m = probe(media_path(dir, id, "screen.mov"))?
+    let has_camera = std.sys.Fs.exists(media_path(dir, id, "camera.mov")) ?? false
+    Take {
+        id: id.clone(), name: name.clone(), video: "screen.mov", camera: if has_camera { "camera.mov" } else { "" }
+        pointer: "pointer.bin", duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks
+    }
+}
+
+/// Copies a movie into the project as a take.
+pub fn import_take(dir: str, p: Project, path: str) -> Take needs { Engine, std.sys.Fs, std.sys.Process } fails { EditError } {
+    let m = probe(path)?
+    let id = new_take_id(p)
+    let folder = "$dir/takes/$id"
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the take folder: ${e.kind}" } }
+    let dot = path.len()
+    while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
+    let ext = if dot > 0 && path.byte(dot - 1) == '.' { path[dot..].clone() } else { "mov" }
+    let file = "import.$ext"
+    let copied: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", "-c", path.clone(), "$folder/$file"]))
+    if copied.is_none() {
+        let plain: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", path.clone(), "$folder/$file"]))
+        if plain.is_none() { fail EditError { message: "Could not copy the movie into the project." } }
+    }
+    let slash = path.len()
+    while slash > 0 && path.byte(slash - 1) != '/' { slash -= 1 }
+    Take { id, name: path[slash..].clone(), video: file, duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks }
+}
+
+/// Renders one edited frame to a PNG.
+pub fn render_still(dir: str, p: Project, t: f64, max_side: u32, out: str) needs { Engine, std.sys.Fs } fails { EditError } {
+    if p.clips.len() == 0 { fail EditError { message: "The timeline is empty." } }
+    let plan = std.json.encode<Plan>(make_plan(p, dir, 1080, 60))
+    let table = motion_table(p, load_pointers(dir, p))
+    if Engine.still(plan, table, t, max_side, out) != 0 { fail EditError { message: "Could not render that frame." } }
+}
+
+pub fn start_export(dir: str, p: Project, short_side: u64, fps: u64, out: str) needs { Engine, std.sys.Fs } fails { EditError } {
+    if p.clips.len() == 0 { fail EditError { message: "The timeline is empty." } }
+    let plan = std.json.encode<Plan>(make_plan(p, dir, short_side, fps))
+    let table = motion_table(p, load_pointers(dir, p))
+    match Engine.export_start(plan, table, out) {
+        0 => ()
+        -3 => fail EditError { message: "An export is already running." }
+        _ => fail EditError { message: "Could not start the export. ${export_error()}" }
+    }
+}

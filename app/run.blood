@@ -1,0 +1,550 @@
+/// Runs the windows and does the work `App.on` leaves in `todo`.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Win { Main, Hud }
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// What the loop keeps that the windows never read.
+priv struct Desk {
+    pointers: Vec<Vec<Sample>> = []
+    /// Poll the player for frames until then.
+    hot_until: u64 = 0
+    next_poll: u64 = 0
+    next_beat: u64 = 0
+    last_load: u64 = 0
+    hearing: Vec<str> = []
+}
+
+priv fn mono_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+priv fn folder_of(dir: str) -> str {
+    let i = dir.len()
+    while i > 0 && dir.byte(i - 1) != '/' { i -= 1 }
+    dir[i..].clone()
+}
+
+pub fn App.list(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    let cards: Vec<Card> = []
+    for n in list_projects() {
+        let got: Option<Project> = try load("${root_dir()}/$n")
+        if move got is .Some(p) { cards.push(Card { folder: n.clone(), name: p.name.clone(), seconds: p.duration(), clips: p.clips.len() }) }
+    }
+    a.cards = move cards
+}
+
+pub fn App.open(mut a: App, dir: str) needs { std.sys.Fs } {
+    let got = try { Result<Project, str>.Ok(load(dir)?) } catch { e => Result<Project, str>.Err(e.message.clone()) }
+    match move got {
+        .Ok(p) => {
+            a.p = move p
+            a.dir = dir.clone()
+            a.undo = []
+            a.redo = []
+            a.clip = 0
+            a.zoom = 0
+            a.playhead = 0.0
+            a.closer = 1.0
+            a.has_frame = false
+            a.unsaved = false
+            a.stale = true
+            a.exported = ""
+            a.settle()
+        }
+        .Err(why) => a.tell(why)
+    }
+}
+
+/// Writes pending edits. If somebody else saved first, theirs wins and ours stays one undo away.
+priv fn App.save(mut a: App) needs { std.sys.Fs } {
+    if !a.unsaved || a.dir.len() == 0 { return }
+    let bad: Option<str> = try {
+        if save_if_current(a.dir, mut a.p)? { a.unsaved = false } else { a.reload("Somebody else changed this project. Undo brings your version back.")? }
+        .None
+    } catch { e => .Some(e.message.clone()) }
+    if move bad is .Some(why) { a.tell(why) }
+}
+
+priv fn App.reload(mut a: App, note: str) needs { std.sys.Fs } fails { EditError } {
+    let theirs = load(a.dir)?
+    a.undo.push(a.p.clone())
+    a.p = move theirs
+    a.unsaved = false
+    a.stale = true
+    a.last_key = ""
+    a.settle()
+    a.tell(note)
+}
+
+/// Picks up edits agents made to the file.
+priv fn App.watch(mut a: App) needs { std.sys.Fs } {
+    if a.dir.len() == 0 || a.unsaved || a.drag is .Some(_) { return }
+    // A file caught mid-replace is read again a moment later.
+    let theirs: Option<Project> = try load(a.dir)
+    if theirs is .Some(p) { if p.revision != a.p.revision { let _: Option<()> = try a.reload("An agent edited this project.") } }
+}
+
+/// Gives the player the current edit.
+priv fn App.refresh(mut a: App, mut d: Desk) needs { Engine, std.sys.Fs } {
+    a.stale = false
+    d.last_load = a.now_ns
+    if d.pointers.len() != a.p.takes.len() { d.pointers = load_pointers(a.dir, a.p) }
+    let plan = std.json.encode<Plan>(make_plan(a.p, a.dir, 1080, 60))
+    let table = motion_table(a.p, d.pointers)
+    if Engine.preview_load(plan, table, 1440u32) != 0 { a.tell("A clip's movie file could not be opened.") }
+    Engine.preview_seek(a.playhead)
+    d.hot_until = a.now_ns + SECOND
+}
+
+priv fn note_error(mut a: App, f: Option<str>) { if f is .Some(why) { a.tell(why) } }
+
+priv fn panel_spot() -> ui.app.Point needs { Engine } {
+    let (w, h) = (HUD_W.to_f64(), HUD_H.to_f64())
+    ui.app.Point { x: Engine.panel_x(w, h).to_f32(), y: Engine.panel_y(w, h).to_f32() }
+}
+
+priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Engine, std.sys.Host } fails { EditError } {
+    if a.rec is .Some(_) { fail EditError { message: "Already recording." } }
+    if !a.cfg.synthetic && Engine.perm(0u32) != 1u32 { a.screen_ok = false; fail EditError { message: "Screen Recording permission is off for $PRODUCT." } }
+    if a.dir.len() == 0 {
+        let dir = create("Recording ${list_projects().len() + 1}")?
+        a.open(dir)
+    }
+    a.save()
+    Engine.preview_pause()
+    a.playing = false
+    a.sheet = .Closed
+    let id = new_take_id(a.p)
+    a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, spot: panel_spot() })
+    // Ask for the microphone and camera during the countdown, not over the recording.
+    if a.cfg.mic && Engine.perm(1u32) == 0u32 { Engine.perm_request(1u32) }
+    if a.cfg.camera.len() > 0 && Engine.perm(2u32) == 0u32 { Engine.perm_request(2u32) }
+    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, system: a.cfg.system, camera: a.cfg.camera.clone() })
+}
+
+/// Moves a recording along: countdown, start, clock, and filing it on the timeline when done.
+priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } {
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    let .Some(r) = move held else { return }
+    if r.moving { r.moving = Engine.panel_drag() == 1u32 }
+    if !r.begun {
+        if r.drop { Engine.rec_cool(); return }
+        if !r.warm && a.cfg.camera.len() > 0 && Engine.perm(2u32) == 1u32 {
+            Engine.rec_warm(a.cfg.camera)
+            r.warm = true
+        }
+        if a.now_ns >= r.begin_ns {
+            let cfg = RecConfig { dir: "${r.dir}/takes/${r.id}", ..a.cfg.clone() }
+            if Engine.rec_start(std.json.encode<RecConfig>(cfg)) != 0 { Engine.rec_cool(); a.tell("The recorder is busy."); return }
+            r.begun = true
+        }
+        a.rec = .Some(move r)
+        return
+    }
+    let s = rec_status()
+    r.seconds = s.seconds
+    r.paused = s.state == "paused"
+    if s.state == "failed" { a.tell(s.error); return }
+    if s.state != "done" { a.rec = .Some(move r); return }
+    if r.drop {
+        // Only this take's folder, which nothing on the timeline has used yet.
+        let _: Option<()> = try std.sys.Fs.remove_tree("${r.dir}/takes/${r.id}")
+        a.tell("Recording deleted.")
+        return
+    }
+    let bad: Option<str> = try {
+        let take = finished_take(r.dir, r.id, "Clip ${a.p.takes.len() + 1}")?
+        let pointer = load_pointer(r.dir, take)
+        let before = a.p.clone()
+        let clip = a.p.add_take(move take, r.at)?
+        let _ = a.p.auto_zoom(r.id, pointer, 1.8)?
+        a.remember(move before, "")
+        d.pointers = []
+        a.clip = clip
+        a.zoom = 0
+        a.playhead = a.p.clip_start(a.p.clip_index(clip) ?? 0)
+        a.settle()
+        a.save()
+        .None
+    } catch { e => .Some("${e.message} The recording is kept in ${r.dir}/takes/${r.id}.") }
+    note_error(mut a, bad)
+}
+
+priv fn App.mark(mut a: App, stopping: bool, drop: bool, sure: bool) {
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    let .Some(r) = move held else { return }
+    a.rec = .Some(Recording { stopping, drop, sure, ..r })
+}
+
+priv fn App.import(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } fails { EditError } {
+    let .Some(path) = pick_video() else { return }
+    if a.dir.len() == 0 {
+        let t = folder_of(path)
+        let dir = create(t)?
+        a.open(dir)
+    }
+    let take = import_take(a.dir, a.p, path)?
+    let before = a.p.clone()
+    a.clip = a.p.add_take(move take, .None)?
+    a.remember(move before, "")
+    d.pointers = []
+    a.settle()
+}
+
+priv fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let base = "$dir/${slug(name)}"
+    let out = "$base.mp4"
+    let n: u64 = 2
+    while std.sys.Fs.exists(out) ?? false {
+        out = "$base-$n.mp4"
+        n += 1
+    }
+    out
+}
+
+/// Queues every take on the timeline that has sound, or only those with no words yet.
+priv fn App.listen(mut a: App, mut d: Desk, again: bool) {
+    for t in a.p.takes {
+        let used = false
+        for c in a.p.clips { if c.take == t.id { used = true } }
+        if used && t.audio_tracks > 0 && (again || t.words.len() == 0) { d.hearing.push(t.id.clone()) }
+    }
+    if d.hearing.len() == 0 { a.tell("There is no speech left to transcribe.") }
+}
+
+priv fn App.tend_hearing(mut a: App, mut d: Desk) needs { Engine } {
+    if a.hearing.len() == 0 {
+        if d.hearing.len() == 0 { return }
+        let id = d.hearing[0].clone()
+        let _ = d.hearing.remove(0) ?? ""
+        let .Some(ti) = a.p.take_index(id) else { return }
+        match Engine.transcribe_start(media_path(a.dir, id, a.p.takes[ti].video)) {
+            0 => a.hearing = move id
+            -2 => { d.hearing = []; a.tell("Transcribing works in the $PRODUCT app, not from the terminal.") }
+            _ => { d.hearing = []; a.tell("Could not start listening.") }
+        }
+        return
+    }
+    if transcribe_poll() is .Some(h) {
+        let id = std.mem.replace<str>(mut a.hearing, "")
+        let name = if a.p.take_index(id) is .Some(ti) { a.p.takes[ti].name.clone() } else { "that clip" }
+        if h.words.len() == 0 && (h.error.len() == 0 || h.error.contains("No speech")) { a.tell("No speech was found in $name."); return }
+        if h.error.len() > 0 { a.tell(h.error); return }
+        if a.p.take_index(id) is .Some(ti) {
+            let before = a.p.clone()
+            a.p.takes[ti].words = hear(h.words, transcribe_sound())
+            a.remember(move before, "")
+        }
+    }
+}
+
+/// Does one queued piece of work.
+priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sys.Host } fails { EditError } {
+    match move m {
+        .Home => {
+            a.save()
+            Engine.preview_pause()
+            a.playing = false
+            a.dir = ""
+            a.p = Project { name: "" }
+            a.list()
+        }
+        .Open { name } => { d.pointers = []; a.open("${root_dir()}/$name") }
+        .Play => {
+            if a.rec is .Some(_) || a.p.clips.len() == 0 { return }
+            if Engine.preview_playing() == 1u32 { Engine.preview_pause(); a.playing = false } else { Engine.preview_play(); a.playing = true }
+            d.hot_until = a.now_ns + SECOND
+        }
+        .SeekTo { t } => { Engine.preview_seek(t); d.hot_until = a.now_ns + SECOND }
+        .Sheet { sheet } => {
+            if a.rec is .Some(_) { return }
+            if sheet is .Export && a.p.clips.len() == 0 { fail EditError { message: "Record something first." } }
+            a.sheet = sheet
+            if sheet is .Record {
+                a.screen_ok = Engine.perm(0u32) == 1u32
+                a.sources = .None
+                if a.screen_ok { Engine.sources_refresh() }
+            }
+        }
+        .AskScreen => Engine.perm_request(0u32)
+        .AgentsRecord => {
+            a.agents_record = !a.agents_record
+            save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, system: a.cfg.system, camera: a.cfg.camera.clone() })
+        }
+        .Record => a.begin_recording(false, 3)?
+        .PauseRecord => if a.rec is .Some(r) { if r.paused { Engine.rec_resume() } else { Engine.rec_pause() } }
+        .GrabPanel => {
+            Engine.panel_grab()
+            let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+            if move held is .Some(r) { a.rec = .Some(Recording { moving: true, ..r }) }
+        }
+        .StopRecord => { a.mark(true, false, false); Engine.rec_stop() }
+        .DropRecord => if a.rec is .Some(r) {
+            let (begun, sure) = (r.begun, r.sure)
+            if begun && !sure { a.mark(false, false, true) } else { a.mark(true, true, true); if begun { Engine.rec_stop() } }
+        }
+        .Import => a.import(mut d)?
+        .AutoZoom => {
+            if d.pointers.len() != a.p.takes.len() { d.pointers = load_pointers(a.dir, a.p) }
+            let before = a.p.clone()
+            let made: u64 = 0
+            for i in 0..a.p.takes.len() {
+                let id = a.p.takes[i].id.clone()
+                made += a.p.auto_zoom(id, d.pointers[i], 1.8)?
+            }
+            a.remember(move before, "")
+            a.settle()
+            a.tell(if made == 0 { "No clicks were found to zoom in on." } else if made == 1 { "Added 1 zoom." } else { "Added $made zooms." })
+        }
+        .Transcribe { again } => if a.hearing.len() == 0 && d.hearing.len() == 0 { a.listen(mut d, again) }
+        .Export => {
+            a.save()
+            let folder = "${a.dir}/exports"
+            try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the exports folder: ${e.kind}" } }
+            let out = free_name(folder, a.p.name)
+            start_export(a.dir, a.p, a.short, 60, out)?
+            a.exported = move out
+            a.exporting = .Some(0.0)
+            a.sheet = .Closed
+        }
+        .CancelExport => { Engine.export_cancel(); a.exporting = .None; a.exported = "" }
+        .Reveal => Engine.reveal(a.exported)
+        _ => ()
+    }
+}
+
+priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std.sys.Host } {
+    try {
+        if q.dir.len() > 0 && q.dir != a.dir {
+            if a.rec is .Some(_) { fail EditError { message: "The app is busy recording." } }
+            a.save()
+            let _ = load(q.dir)?
+            d.pointers = []
+            a.open(q.dir)
+        }
+        if q.verb == "open" { return Answer { ok: true, text: "Opened ${a.p.name}." } }
+        if q.verb == "transcribe" {
+            if d.hearing.len() == 0 && a.hearing.len() == 0 { a.listen(mut d, false) }
+            return Answer { ok: true, text: if d.hearing.len() > 0 { "Listening." } else { a.toast.clone() } }
+        }
+        if q.verb == "status" {
+            if a.hearing.len() > 0 || d.hearing.len() > 0 { return Answer { ok: true, busy: true, text: "Transcribing." } }
+            if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.seconds)}." } else { "Recording, ${clock(r.seconds)} so far." } } }
+            return Answer { ok: true, text: "Idle. ${a.toast}" }
+        }
+        if !a.agents_record { fail EditError { message: "The user has not allowed agents to record. They can turn on \"Let AI agents start and stop recordings\" in the record sheet." } }
+        if q.verb == "sources" {
+            if a.sources is .None { Engine.sources_refresh() }
+            for _ in 0..60u64 {
+                if sources() is .Some(s) { return Answer { ok: true, text: std.json.encode<Sources>(s) } }
+                std.time.sleep(std.time.millis(50))
+            }
+            fail EditError { message: "macOS did not list the screens." }
+        }
+        if q.verb == "record" {
+            a.cfg.display = q.display
+            a.cfg.window = q.window
+            if q.mic is .Some(on) { a.cfg.mic = on }
+            if q.system is .Some(on) { a.cfg.system = on }
+            a.at_playhead = q.at >= 0.0
+            if q.at >= 0.0 { a.playhead = std.num.min<f64>(q.at, a.p.duration()) }
+            a.begin_recording(true, 3)?
+            return Answer { ok: true, text: "Recording starts in 3 seconds." }
+        }
+        let .Some(r) = a.rec else { fail EditError { message: "Nothing is being recorded." } }
+        if q.verb == "pause" { if !r.paused { Engine.rec_pause() }; return Answer { ok: true, text: "Paused at ${clock(r.seconds)}." } }
+        if q.verb == "resume" { if r.paused { Engine.rec_resume() }; return Answer { ok: true, text: "Recording again." } }
+        if q.verb == "stop" { a.perform(mut d, .StopRecord)?; return Answer { ok: true, text: "Stopping." } }
+        fail EditError { message: "Unknown request ${q.verb}." }
+    } catch { e => Answer { ok: false, text: e.message.clone() } }
+}
+
+/// One turn of everything that is not drawing. Returns a new video frame, or 0.
+priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } {
+    let work = std.mem.replace<Vec<Msg>>(mut a.todo, [])
+    for m in move work {
+        let bad: Option<str> = try { a.perform(mut d, move m)?; .None } catch { e => .Some(e.message.clone()) }
+        note_error(mut a, bad)
+    }
+    if a.toast.len() > 0 && a.now_ns > a.toast_until { a.toast = "" }
+    if a.sheet is .Record && a.sources is .None && a.screen_ok {
+        if sources() is .Some(s) {
+            if a.cfg.display == 0 && a.cfg.window == 0 && s.displays.len() > 0 { a.cfg.display = s.displays[0].id }
+            a.sources = .Some(s)
+        }
+    }
+    a.tend_recording(mut d)
+    a.tend_hearing(mut d)
+    if a.exporting is .Some(_) {
+        let x = Engine.export_progress()
+        if x == 2.0 { a.exporting = .None; a.tell("Exported to ${a.exported}") }
+        else if x < 0.0 { a.exporting = .None; a.exported = ""; a.tell(if x == -1.0 { export_error() } else { "Export stopped." }) }
+        else { a.exporting = .Some(x) }
+    }
+    if a.now_ns >= d.next_poll {
+        d.next_poll = a.now_ns + SECOND / 4
+        for (id, q) in take_asks() { answer(id, a.serve(mut d, q)) }
+        if a.now_ns >= a.last_edit_ns + SECOND / 3 { a.save() }
+        a.watch()
+    }
+    if a.now_ns >= d.next_beat { d.next_beat = a.now_ns + SECOND; beat() }
+    if a.dir.len() == 0 { return 0 }
+    if a.stale && a.drag is .None && a.now_ns >= d.last_load + SECOND / 25 { a.refresh(mut d) }
+    if a.playing || a.now_ns < d.hot_until {
+        if a.playing {
+            a.playhead = std.num.min<f64>(Engine.preview_time(), a.p.duration())
+            if Engine.preview_playing() == 0u32 && a.now_ns >= d.hot_until { a.playing = false }
+        }
+        a.follow()
+        let px = Engine.preview_frame()
+        if px != 0 { a.has_frame = true }
+        return px
+    }
+    a.follow()
+    0
+}
+
+priv fn App.moving_panel(a: App) -> bool { if a.rec is .Some(r) { r.moving } else { false } }
+
+priv fn busy(a: App, d: Desk) -> bool { a.playing || a.stale || a.now_ns < d.hot_until || a.todo.len() > 0 }
+
+priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
+    let recording = a.rec is .Some(_)
+    let title = if a.dir.len() == 0 { PRODUCT } else { "${a.p.name} - $PRODUCT" }
+    sh.window_with(.Main, title, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: 980.0, h: 640.0 }), toolbar: .Unified {}, visible: !recording }
+        capacity: 8192
+    })
+    if a.rec is .Some(rec) {
+        sh.window_with(.Hud, "$PRODUCT recording", ui.app.WindowSpec {
+            kind: .OverlayHud { size: ui.app.Size { w: HUD_W, h: HUD_H }, origin: .Some(rec.spot) }
+            screen_share_private: true
+        })
+    }
+    sh.every("turn", std.time.millis(if hot { 8 } else if recording { 80 } else { 200 }), .Tick)
+}
+
+pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
+    match id { .Main => draw_main(a, mut v), .Hud => draw_hud(a, mut v) }
+}
+
+priv fn App.start(mut a: App) needs { std.sys.Host } {
+    let s = load_settings()
+    a.agents_record = s.agents_record
+    a.cfg.mic = s.mic
+    a.cfg.system = s.system
+    a.cfg.camera = s.camera.clone()
+    a.list()
+}
+
+pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let a = App.new()
+    let d = Desk {}
+    a.start()
+    while r.next(mut a, { a, mut sh => shell(a, mut sh, a.playing || a.stale || a.drag is .Some(_) || a.moving_panel()) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
+        a.now_ns = r.now_ns()
+        if r.window(.Main) is .Some(info) { a.width = info.w.to_f64() }
+        let px = a.turn(mut d)
+        if px != 0 {
+            let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } }
+        }
+        if px != 0 || busy(a, d) || a.rec is .Some(_) || a.exporting is .Some(_) { r.invalidate_all() }
+    }
+    if a.rec is .Some(rec) {
+        // Quitting mid-recording still keeps the take.
+        if rec.begun { Engine.rec_stop() }
+        for _ in 0..100u64 {
+            a.tend_recording(mut d)
+            if a.rec is .None { break }
+            std.time.sleep(std.time.millis(50))
+        }
+    }
+    a.save()
+    0
+}
+
+/// Runs the real app off screen through a scripted session and saves pictures of it.
+pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    let a = App.new()
+    let d = Desk {}
+    a.start()
+    a.cfg.synthetic = true
+    let step: u64 = 0
+    let shown: u64 = 0
+    let since = mono_ns()
+    let begun = since
+    while r.next(mut a, { a, mut sh => shell(a, mut sh, true) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
+        a.now_ns = mono_ns()
+        let px = a.turn(mut d)
+        if a.sheet is .Record {
+            // Stand-ins for what macOS lists once it allows screen recording.
+            a.screen_ok = true
+            a.sources = .Some(Sources {
+                displays: [Source { id: 1, name: "Display 1", w: 1728, h: 1117 }]
+                windows: [Source { id: 7, name: "Safari", title: "Client dashboard, a page with quite a long title", w: 1400, h: 900 }, Source { id: 8, name: "Xcode", title: "main.blood", w: 1400, h: 900 }]
+                cameras: [Camera { id: "c", name: "FaceTime HD Camera" }], error: ""
+            })
+        }
+        if px != 0 { let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } } }
+        r.invalidate_all()
+        Engine.pump(0.008)
+        if a.now_ns - begun > 40 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
+        if a.now_ns - since < SECOND * 6 / 5 { continue }
+        since = a.now_ns
+        // Each step gets a second to settle, then its picture is taken.
+        let picture = match step {
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => "record", 6 => "export", 8 => "hud", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", _ => ""
+        }
+        if picture.len() > 0 {
+            let win: Win = if picture == "hud" || picture == "paused" { .Hud } else { .Main }
+            let saved = false
+            let _ = r.with_window(win) { mut w =>
+                let size = w.pixel_size()
+                let px = std.bytes.Bytes.zeroed(size.byte_len())
+                let n = w.read_pixels(mut px.slice_mut(0, size.byte_len()))
+                saved = n > 0 && Engine.png(px.view_of(), size.w, size.h, "$out/$picture.png") == 0
+            }
+            if !saved { std.sys.Stdio.eprintln("ui-check: no picture of $picture"); return 1 }
+            shown += 1
+        }
+        match step {
+            0 => if a.cards.len() > 0 { a.on(.Open { name: a.cards[0].folder.clone() }) }
+            1 => a.on(.Scrub { stage: .Start, x: 420.0 })
+            2 => { a.on(.Scrub { stage: .End, x: 420.0 }); a.on(.Pick { clip: a.p.clips[0].id }) }
+            3 => if a.p.takes[0].zooms.len() > 0 { a.on(.PickZoom { id: a.p.takes[0].zooms[0].id }) }
+            4 => { a.on(.AtPlayhead { on: true }); a.on(.Sheet { sheet: .Record }) }
+            5 => a.on(.Sheet { sheet: .Export })
+            6 => { a.on(.Sheet { sheet: .Closed }); a.cfg.label = "Added in the app"; a.cfg.hue = 130; a.on(.Record) }
+            7 => ()
+            9 => a.on(.PauseRecord)
+            10 => a.on(.PauseRecord)
+            11 => a.on(.StopRecord)
+            13 => a.on(.Look { edit: .Aspect { name: "9:16" } })
+            14 => {
+                a.p.takes[0].words = []
+                for w in "So um this is where you add a second clip to the timeline without starting over".split(" ") {
+                    let t0 = 0.2 + a.p.takes[0].words.len().to_f64() * 0.3
+                    a.p.takes[0].words.push(Word { t0, t1: t0 + 0.25, text: w.clone() })
+                }
+                a.on(.Show { panel: .Words })
+                a.on(.SeekTo { t: 0.0 }); a.playhead = 0.0; a.on(.Play) }
+            15 => {
+                if !a.playing || a.playhead < 0.5 || a.playhead > 2.0 { std.sys.Stdio.eprintln("ui-check: playback is at ${a.playhead}"); return 1 }
+                a.on(.Undo)
+                a.on(.Undo)
+                r.request_quit()
+            }
+            _ => ()
+        }
+        step += 1
+    }
+    a.save()
+    if !a.has_frame { std.sys.Stdio.eprintln("ui-check: the preview never got a video frame"); return 1 }
+    std.sys.Stdio.eprintln("ui-check: $shown pictures, ${a.p.clips.len()} clips, ${clock(a.p.duration())}")
+    0
+}

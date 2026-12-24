@@ -1,0 +1,427 @@
+/// What the window knows, and what each click does to it. `App.on` is pure: work that needs the
+/// disk, the recorder or the player is put in `todo` and done by the loop in `run.blood`.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Part { Body, Left, Right }
+
+@derive(Copy, Eq)
+pub enum Panel { Look, Clip, Words }
+
+@derive(Copy, Eq)
+pub enum Sheet { Closed, Record, Export }
+
+pub enum StyleEdit {
+    Aspect { name: str }
+    Fill { on: bool }
+    Background { ix: u64 }
+    Padding { v: f64 }
+    Radius { v: f64 }
+    Shadow { v: f64 }
+    Cursor { v: f64 }
+    CameraShow
+    CameraRound
+    CameraCorner { ix: u64 }
+    CameraSize { v: f64 }
+    Captions
+    CaptionSize { v: f64 }
+}
+
+pub enum Msg {
+    Tick
+    // projects
+    Home
+    Open { name: str }
+    Rename { text: str }
+    // timeline
+    Pick { clip: u64 }
+    PickZoom { id: u64 }
+    Unpick
+    Split
+    Delete
+    Duplicate
+    Undo
+    Redo
+    Speed { v: f64 }
+    Volume { v: f64 }
+    ZoomScale { v: f64 }
+    ZoomFollow
+    AddZoom
+    DragClip { id: u64, part: Part, stage: ui.DragKind, dx: f64, x: f64 }
+    DragZoom { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
+    Scrub { stage: ui.DragKind, x: f64 }
+    Closer { f: f64 }
+    Look { edit: StyleEdit }
+    Show { panel: Panel }
+    PickWord { ix: u64 }
+    CutWords
+    Tighten
+    // record sheet
+    Sheet { sheet: Sheet }
+    UseDisplay { id: u64 }
+    UseWindow { id: u64 }
+    UseMic
+    UseSystem
+    UseCamera { id: str }
+    AtPlayhead { on: bool }
+    AgentsRecord
+    ExportSize { short: u64 }
+    // handled by the loop
+    Play
+    SeekTo { t: f64 }
+    Import
+    AutoZoom
+    Transcribe { again: bool }
+    AskScreen
+    Record
+    PauseRecord
+    StopRecord
+    DropRecord
+    GrabPanel
+    Export
+    CancelExport
+    Reveal
+}
+
+/// A gesture in progress. Edits are always redone from `before`, so dragging back undoes itself.
+pub struct Drag { pub before: Project, pub pps: f64, pub scrub: bool = false }
+
+pub struct Card { pub folder: str, pub name: str, pub seconds: f64, pub clips: u64 }
+
+pub struct Recording {
+    pub id: str
+    pub dir: str
+    /// Timeline second to insert at; `.None` appends.
+    pub at: Option<f64>
+    pub begin_ns: u64
+    pub warm: bool = false
+    pub begun: bool = false
+    pub paused: bool = false
+    pub drop: bool = false
+    pub sure: bool = false
+    pub stopping: bool = false
+    pub seconds: f64 = 0.0
+    pub by_agent: bool = false
+    /// Where the panel opens on screen. Dragging it does not change this.
+    pub spot: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+    pub moving: bool = false
+}
+
+pub struct App {
+    pub cards: Vec<Card> = []
+    pub dir: str = ""
+    pub p: Project
+    pub undo: Vec<Project> = []
+    pub redo: Vec<Project> = []
+    /// Edits that share a key and follow each other closely are one undo step.
+    pub last_key: str = ""
+    pub last_edit_ns: u64 = 0
+    pub now_ns: u64 = 0
+    pub clip: u64 = 0
+    pub zoom: u64 = 0
+    pub playhead: f64 = 0.0
+    pub playing: bool = false
+    pub has_frame: bool = false
+    pub width: f64 = 1280.0
+    pub closer: f64 = 1.0
+    pub left: f64 = 0.0
+    pub drag: Option<Drag> = .None
+    pub panel: Panel = .Look
+    pub word_a: Option<u64> = .None
+    pub word_b: u64 = 0
+    pub sheet: Sheet = .Closed
+    pub sources: Option<Sources> = .None
+    pub screen_ok: bool = true
+    pub cfg: RecConfig = RecConfig { dir: "" }
+    pub at_playhead: bool = false
+    pub rec: Option<Recording> = .None
+    pub short: u64 = 1080
+    pub exporting: Option<f64> = .None
+    pub exported: str = ""
+    pub hearing: str = ""
+    pub agents_record: bool = false
+    pub toast: str = ""
+    pub toast_until: u64 = 0
+    /// The project differs from the file, or from what the player shows.
+    pub unsaved: bool = false
+    pub stale: bool = false
+    pub todo: Vec<Msg> = []
+}
+
+pub fn App.new() -> App { App { p: Project { name: "" } } }
+
+pub fn App.tell(mut a: App, text: str) {
+    a.toast = text.clone()
+    a.toast_until = a.now_ns + 4_500_000_000
+}
+
+/// Remembers the current project for undo, unless this continues the last edit.
+pub fn App.remember(mut a: App, move before: Project, key: str) {
+    let same = key.len() > 0 && key == a.last_key && a.now_ns - a.last_edit_ns < 1_200_000_000
+    if !same { a.undo.push(move before) }
+    if a.undo.len() > 100 { let _ = a.undo.remove(0) ?? Project { name: "" } }
+    a.redo = []
+    a.last_key = key.clone()
+    a.last_edit_ns = a.now_ns
+    a.unsaved = true
+    a.stale = true
+}
+
+/// Runs one edit and remembers it for undo.
+@inline
+pub fn App.edit(mut a: App, key: str, f: |mut Project| -> () from { f } fails E) fails { EditError, E } {
+    let before = a.p.clone()
+    f(mut a.p)?
+    a.remember(move before, key)
+    a.settle()
+}
+
+/// Drops selections that no longer exist and keeps the playhead on the timeline.
+pub fn App.settle(mut a: App) {
+    if a.p.clip_index(a.clip) is .None { a.clip = 0 }
+    if a.p.find_zoom(a.zoom) is .None { a.zoom = 0 }
+    a.playhead = std.num.clamp<f64>(a.playhead, 0.0, a.p.duration())
+    a.word_a = .None
+}
+
+// ---- timeline geometry ----
+
+pub const LANE_X: f64 = 16.0
+
+pub fn App.pps(a: App) -> f64 {
+    if a.drag is .Some(d) { return d.pps }
+    (a.width - LANE_X * 2.0) / std.num.max<f64>(a.p.duration(), 4.0) * a.closer
+}
+
+pub fn App.time_at(a: App, x: f64) -> f64 { std.num.clamp<f64>((x - LANE_X) / a.pps() + a.left, 0.0, a.p.duration()) }
+
+/// Scrolls so the playhead stays in view. Never moves under a finger.
+pub fn App.follow(mut a: App) {
+    if a.drag is .Some(_) { return }
+    let span = (a.width - LANE_X * 2.0) / a.pps()
+    if a.playhead < a.left || a.playhead > a.left + span * 0.97 { a.left = a.playhead - span * 0.1 }
+    a.left = std.num.clamp<f64>(a.left, 0.0, std.num.max<f64>(0.0, a.p.duration() - span))
+}
+
+/// List position a dragged clip would take with the pointer at timeline second `t`.
+pub fn drop_index(p: Project, id: u64, t: f64) -> u64 {
+    let at: f64 = 0.0
+    let n: u64 = 0
+    for c in p.clips {
+        let len = c.length()
+        if c.id != id && t > at + len * 0.5 { n += 1 }
+        at += len
+    }
+    n
+}
+
+priv fn drag_clip(mut p: Project, id: u64, part: Part, by: f64, t: f64) fails { EditError } {
+    if part is .Body { return p.move_clip(id, drop_index(p, id, t))? }
+    let .Some(ix) = p.clip_index(id) else { return }
+    let c = p.clips[ix].clone()
+    let move_by = by * c.speed
+    if part is .Left { p.trim(id, std.num.min<f64>(c.start + move_by, c.end - MIN_CLIP), c.end)? }
+    else { p.trim(id, c.start, std.num.max<f64>(c.end + move_by, c.start + MIN_CLIP))? }
+}
+
+/// Moves or resizes a zoom by `by` take seconds, stopping at its neighbours.
+pub fn drag_zoom(mut p: Project, id: u64, part: Part, by: f64) {
+    let .Some((ti, zi)) = p.find_zoom(id) else { return }
+    let z = p.takes[ti].zooms[zi]
+    let floor: f64 = if zi > 0 { p.takes[ti].zooms[zi - 1].end } else { 0.0 }
+    let roof: f64 = if zi + 1 < p.takes[ti].zooms.len() { p.takes[ti].zooms[zi + 1].start } else { p.takes[ti].duration }
+    let shortest: f64 = 0.3
+    match part {
+        .Left => p.takes[ti].zooms[zi].start = std.num.clamp<f64>(z.start + by, floor, z.end - shortest)
+        .Right => p.takes[ti].zooms[zi].end = std.num.clamp<f64>(z.end + by, z.start + shortest, roof)
+        .Body => {
+            let d = std.num.clamp<f64>(by, floor - z.start, roof - z.end)
+            p.takes[ti].zooms[zi].start = z.start + d
+            p.takes[ti].zooms[zi].end = z.end + d
+        }
+    }
+}
+
+priv fn set_style(mut s: Style, e: StyleEdit) {
+    match e {
+        .Aspect { name } => s.aspect = name.clone()
+        .Fill { on } => s.framing = if on { "fill" } else { "fit" }
+        .Background { ix } => s.background = ix
+        .Padding { v } => s.padding = v
+        .Radius { v } => s.radius = v
+        .Shadow { v } => s.shadow = v
+        .Cursor { v } => s.cursor = v
+        .CameraShow => s.camera = !s.camera
+        .CameraRound => s.camera_round = !s.camera_round
+        .CameraCorner { ix } => s.camera_corner = ix
+        .CameraSize { v } => s.camera_size = v
+        .Captions => s.captions = !s.captions
+        .CaptionSize { v } => s.caption_size = v
+    }
+}
+
+priv fn style_key(e: StyleEdit) -> str {
+    match e {
+        .Padding { .. } => "padding", .Radius { .. } => "radius", .Shadow { .. } => "shadow", .Cursor { .. } => "cursor"
+        .CameraSize { .. } => "camera size", .CaptionSize { .. } => "caption size"
+        _ => ""
+    }
+}
+
+/// The selected words as timeline seconds.
+pub fn App.word_range(a: App) -> Option<(f64, f64)> {
+    let .Some(first) = a.word_a else { return .None }
+    let words = a.p.transcript()
+    let lo = std.num.min<u64>(first, a.word_b)
+    let hi = std.num.max<u64>(first, a.word_b)
+    if hi >= words.len() { return .None }
+    .Some((words[lo].t0, words[hi].t1))
+}
+
+priv fn App.go(mut a: App, t: f64) {
+    a.playhead = std.num.clamp<f64>(t, 0.0, a.p.duration())
+    a.todo.push(.SeekTo { t: a.playhead })
+}
+
+priv fn App.finish_drag(mut a: App) {
+    let held = std.mem.replace<Option<Drag>>(mut a.drag, .None)
+    if move held is .Some(d) { if !d.scrub && d.before != a.p { a.remember(move d.before, "") } }
+    a.settle()
+}
+
+/// Starts a gesture if `stage` is its first event. Returns the project as it was before it.
+priv fn App.grab(mut a: App, stage: ui.DragKind, scrub: bool) -> Project {
+    if stage is .Start || a.drag is .None { a.drag = .Some(Drag { before: a.p.clone(), pps: a.pps(), scrub }) }
+    match a.drag { .Some(d) => d.before.clone(), .None => a.p.clone() }
+}
+
+/// A refused edit leaves the project alone and says why.
+pub fn App.on(mut a: App, move m: Msg) {
+    if m is .Tick { return }
+    let before = a.p.clone()
+    let bad: Option<str> = try { a.apply(move m)?; .None } catch { e => .Some(e.message.clone()) }
+    if move bad is .Some(why) {
+        a.p = move before
+        a.settle()
+        a.tell(why)
+    }
+}
+
+priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
+    match move m {
+        .Tick => ()
+        .Pick { clip } => { a.clip = clip; a.zoom = 0; a.panel = .Clip }
+        .PickZoom { id } => { a.zoom = id; a.clip = 0; a.panel = .Clip }
+        .Unpick => { a.clip = 0; a.zoom = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
+        .Split => {
+            let t = a.playhead
+            a.edit("") { mut p => { let _ = p.split(t)? } }?
+        }
+        .Delete => {
+            if a.word_a is .Some(_) { return a.apply(.CutWords)? }
+            let (clip, zoom) = (a.clip, a.zoom)
+            if zoom != 0 { a.edit("") { mut p => { p.remove_zoom(zoom)? } }? }
+            else if clip != 0 { a.edit("") { mut p => { p.remove(clip)? } }? }
+            else { a.tell("Select a clip or a zoom first.") }
+        }
+        .Duplicate => {
+            let id = a.clip
+            a.edit("") { mut p =>
+                let .Some(ix) = p.clip_index(id) else { fail EditError { message: "Select a clip first." } }
+                let c = p.clips[ix].clone()
+                let end = p.clip_start(ix) + c.length()
+                let made = p.place(c.take, c.start, c.end, .Some(end))?
+                p.set_speed(made, c.speed)?
+                p.set_volume(made, c.volume)?
+            }?
+        }
+        .Undo => { let q: Option<Project> = try a.undo.pop(); if move q is .Some(was) { a.step_to(move was, true) } }
+        .Redo => { let q: Option<Project> = try a.redo.pop(); if move q is .Some(was) { a.step_to(move was, false) } }
+        .Speed { v } => { let id = a.clip; a.edit("speed") { mut p => { p.set_speed(id, v)? } }? }
+        .Volume { v } => { let id = a.clip; a.edit("volume") { mut p => { p.set_volume(id, v)? } }? }
+        .ZoomScale { v } => { let id = a.zoom; a.edit("zoom scale") { mut p => { p.set_zoom_scale(id, v)? } }? }
+        .ZoomFollow => {
+            let id = a.zoom
+            a.edit("") { mut p =>
+                if p.find_zoom(id) is .Some((t, z)) { p.takes[t].zooms[z].follow = !p.takes[t].zooms[z].follow }
+            }?
+        }
+        .AddZoom => {
+            let t = a.playhead
+            let made: u64 = 0
+            a.edit("") { mut p =>
+                let .Some((ix, src)) = p.locate(t) else { fail EditError { message: "Record something first." } }
+                let take = p.clips[ix].take.clone()
+                made = p.add_zoom(take, src, src + 2.5, 1.8, .None)?
+            }?
+            if made != 0 { a.zoom = made; a.clip = 0; a.panel = .Clip }
+        }
+        .DragClip { id, part, stage, dx, x } => {
+            let q = a.grab(stage, false)
+            a.clip = id
+            a.zoom = 0
+            a.panel = .Clip
+            // A click is not a move: wait for a few points of travel.
+            let far = std.f64.abs(dx) > 4.0 || !(part is .Body)
+            let t = (x - LANE_X) / a.pps() + a.left
+            let by = dx / a.pps()
+            if far && !(stage is .Cancel) { let _: Option<()> = try drag_clip(mut q, id, part, by, t) }
+            a.p = move q
+            if stage is .End || stage is .Cancel { a.finish_drag() }
+        }
+        .DragZoom { id, part, stage, dx } => {
+            let q = a.grab(stage, false)
+            a.zoom = id
+            a.clip = 0
+            a.panel = .Clip
+            if !(stage is .Cancel) { drag_zoom(mut q, id, part, dx / a.pps()) }
+            a.p = move q
+            if stage is .End || stage is .Cancel { a.finish_drag() }
+        }
+        .Scrub { stage, x } => {
+            let _ = a.grab(stage, true)
+            let t = a.time_at(x)
+            a.go(t)
+            if stage is .End || stage is .Cancel { a.finish_drag() }
+        }
+        .Closer { f } => { a.closer = std.num.clamp<f64>(a.closer * f, 1.0, 64.0); a.left = a.playhead; a.follow() }
+        .Look { edit } => a.edit(style_key(edit)) { mut p => { set_style(mut p.style, edit) } }?
+        .Show { panel } => a.panel = panel
+        .PickWord { ix } => {
+            if a.word_a is .Some(w) { if w == ix && a.word_b == ix { a.word_a = .None } else { a.word_b = ix } }
+            else { a.word_a = .Some(ix); a.word_b = ix }
+            let words = a.p.transcript()
+            if a.word_a is .Some(_) && ix < words.len() { a.go(words[ix].t0) }
+        }
+        .CutWords => if a.word_range() is .Some((from, to)) {
+            a.edit("") { mut p => { p.cut_range(from, to)? } }?
+            a.go(from)
+        }
+        .Tighten => {
+            let cut: f64 = 0.0
+            a.edit("") { mut p => { cut = p.tighten(0.6, true)? } }?
+            if cut > 0.0 { a.tell("Removed ${clock(cut)} of pauses and filler words.") }
+        }
+        .Rename { text } => { let t = text.clone(); a.edit("rename") { mut p => { p.name = t.clone() } }? }
+        .UseDisplay { id } => { a.cfg.display = id; a.cfg.window = 0 }
+        .UseWindow { id } => { a.cfg.window = id; a.cfg.display = 0 }
+        .UseMic => a.cfg.mic = !a.cfg.mic
+        .UseSystem => a.cfg.system = !a.cfg.system
+        .UseCamera { id } => a.cfg.camera = id.clone()
+        .AtPlayhead { on } => a.at_playhead = on
+        .ExportSize { short } => a.short = short
+        other => a.todo.push(move other)
+    }
+}
+
+priv fn App.step_to(mut a: App, move q: Project, back: bool) {
+    let now = a.p.clone()
+    let revision = a.p.revision
+    if back { a.redo.push(move now) } else { a.undo.push(move now) }
+    a.p = move q
+    a.p.revision = revision // undo is itself a new save, not a return to an old one
+    a.last_key = ""
+    a.unsaved = true
+    a.stale = true
+    a.settle()
+}

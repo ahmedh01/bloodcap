@@ -1,0 +1,66 @@
+"""Drives `bloodcap mcp` like an agent would. Usage: mcp_check.py BINARY LIBRARY"""
+import base64, json, os, subprocess, sys
+
+p = subprocess.Popen([sys.argv[1], "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                     env={**os.environ, "BLOODCAP_HOME": sys.argv[2]})
+n = 0
+
+def rpc(method, params=None):
+    global n
+    n += 1
+    p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}) + "\n")
+    p.stdin.flush()
+    m = json.loads(p.stdout.readline())
+    assert m["id"] == n, m
+    return m
+
+def tool(name, bad=False, **args):
+    r = rpc("tools/call", {"name": name, "arguments": args})["result"]
+    assert r["isError"] == bad, (name, r["content"])
+    return r["content"][0]
+
+def timeline(): return json.loads(tool("get_timeline", project=pid)["text"])
+
+hello = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}})
+assert hello["result"]["protocolVersion"] == "2025-06-18"
+p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+listed = rpc("tools/list")["result"]["tools"]
+for t in listed: assert set(t["inputSchema"]["required"]) <= set(t["inputSchema"]["properties"]), t["name"]
+pid = json.loads(tool("list_projects")["text"])[0]["project"]
+start = timeline()
+tool("split_clip", project=pid, seconds=2)
+tool("cut_range", project=pid, **{"from": 3, "to": 4})
+t = timeline()
+assert abs(t["seconds"] - (start["seconds"] - 1)) < 0.01, t["seconds"]
+last = t["clips"][-1]["clip"]
+tool("move_clip", project=pid, clip=last, position=0)
+tool("set_clip", project=pid, clip=last, speed=2)
+assert timeline()["clips"][0]["clip"] == last
+for z in timeline()["zooms"]:
+    if z["zoom"] in {x["zoom"] for x in timeline()["zooms"]}: tool("delete_zoom", project=pid, zoom=z["zoom"])
+tool("add_zoom", project=pid, **{"from": 2, "to": 2.8, "scale": 2.5, "x": 0.1, "y": 0.1})
+tool("set_style", project=pid, aspect="9:16", framing="fill", background="midnight")
+png = base64.b64decode(tool("look", project=pid, seconds=2.4)["data"])
+assert png[:4] == b"\x89PNG" and int.from_bytes(png[16:20], "big") < int.from_bytes(png[20:24], "big"), "expected a tall picture"
+open(os.path.join(sys.argv[2], "look.png"), "wb").write(png)
+# Mistakes come back as readable errors, not crashes.
+tool("delete_clip", bad=True, project=pid, clip=9999)
+tool("get_timeline", bad=True, project="../../etc")
+tool("split_clip", bad=True, project=pid)
+tool("cut_silence", bad=True, project=pid)
+tool("record_start", bad=True, project=pid)  # the app is not open
+tool("nonsense", bad=True)
+assert rpc("nope")["error"]["code"] == -32601
+p.stdin.write("not json\n"); p.stdin.flush()
+assert json.loads(p.stdout.readline())["error"]["code"] == -32700
+out = tool("export_video", project=pid, size=720)["text"]
+assert out.startswith("Exported to "), out
+assert os.path.getsize(out.split("to ", 1)[1]) > 10000
+# The movie, brought back in, is as long as the timeline said, with one clip at double speed.
+want = timeline()["seconds"]
+tool("import_video", project=pid, path=out.split("to ", 1)[1])
+got = timeline()["takes"][-1]
+assert abs(got["seconds"] - want) < 0.1 and (got["width"], got["height"]) == (720, 1280), got
+p.stdin.close()
+assert p.wait(10) == 0
+print(f"ok   an agent edited and exported with {len(listed)} tools")

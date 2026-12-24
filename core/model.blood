@@ -1,0 +1,455 @@
+/// The project document and every edit on it. Pure code: no files, no windows, no clock.
+/// The app and the MCP server both edit through these functions, so a person and an agent
+/// can never do different things to a timeline.
+namespace studio
+
+/// The one place the product name lives.
+pub const PRODUCT: str = "BloodCap"
+
+/// Shortest clip an edit may leave behind, in source seconds.
+pub const MIN_CLIP: f64 = 0.1
+
+pub struct EditError { pub message: str }
+
+impl std.Show for EditError {
+    fn show(x: Self, mut out: str) { out.push(x.message) }
+}
+
+@derive(std.Json, Eq)
+pub struct Word { pub t0: f64, pub t1: f64, pub text: str }
+
+/// A zoom, in the take's own time so it survives trims, splits and reordering.
+@derive(std.Json, Eq, Copy)
+pub struct Zoom {
+    pub id: u64
+    pub start: f64
+    pub end: f64
+    pub scale: f64 = 1.8
+    /// Follow the pointer; otherwise hold on (`x`, `y`), as fractions of the picture.
+    pub follow: bool = true
+    pub x: f64 = 0.5
+    pub y: f64 = 0.5
+}
+
+/// One recording or imported movie. File names are relative to the take's folder.
+@derive(std.Json, Eq)
+pub struct Take {
+    pub id: str
+    pub name: str
+    pub video: str
+    pub camera: str = ""
+    pub pointer: str = ""
+    pub duration: f64
+    pub width: u64
+    pub height: u64
+    pub audio_tracks: u64 = 0
+    pub zooms: Vec<Zoom> = []
+    pub words: Vec<Word> = []
+}
+
+/// A stretch of a take placed on the timeline. Clips play in list order with no gaps.
+@derive(std.Json, Eq)
+pub struct Clip {
+    pub id: u64
+    pub take: str
+    pub start: f64
+    pub end: f64
+    pub speed: f64 = 1.0
+    pub volume: f64 = 1.0
+}
+
+@derive(std.Json, Eq)
+pub struct Style {
+    /// `16:9`, `9:16`, `1:1` or `4:5`.
+    pub aspect: str = "16:9"
+    /// `fit` shows the whole picture; `fill` crops to the frame and follows the pointer.
+    pub framing: str = "fit"
+    pub background: u64 = 0
+    pub padding: f64 = 0.07
+    pub radius: f64 = 0.022
+    pub shadow: f64 = 0.8
+    pub cursor: f64 = 1.0
+    pub camera: bool = true
+    pub camera_round: bool = true
+    pub camera_corner: u64 = 0
+    pub camera_size: f64 = 0.24
+    pub captions: bool = false
+    pub caption_size: f64 = 0.045
+}
+
+@derive(std.Json, Eq)
+pub struct Project {
+    pub version: u64 = 1
+    /// Goes up by one on every save, so the app notices an agent's edit and the reverse.
+    pub revision: u64 = 0
+    pub name: str
+    pub next_id: u64 = 1
+    pub takes: Vec<Take> = []
+    pub clips: Vec<Clip> = []
+    pub style: Style = Style {}
+}
+
+pub fn Clip.length(c: Clip) -> f64 { (c.end - c.start) / c.speed }
+
+pub fn Project.duration(p: Project) -> f64 {
+    let t: f64 = 0.0
+    for c in p.clips { t += c.length() }
+    t
+}
+
+pub fn Project.take_index(p: Project, id: str) -> Option<u64> {
+    for i in 0..p.takes.len() { if p.takes[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Project.clip_index(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.clips.len() { if p.clips[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Timeline second at which clip `ix` begins.
+pub fn Project.clip_start(p: Project, ix: u64) -> f64 {
+    let t: f64 = 0.0
+    for i in 0..ix { if i < p.clips.len() { t += p.clips[i].length() } }
+    t
+}
+
+/// The clip under timeline second `t` and the matching second in its take.
+pub fn Project.locate(p: Project, t: f64) -> Option<(u64, f64)> {
+    let at: f64 = 0.0
+    for i in 0..p.clips.len() {
+        let len = p.clips[i].length()
+        if t < at + len || i + 1 == p.clips.len() {
+            let into = std.num.clamp<f64>(t - at, 0.0, len)
+            return .Some((i, p.clips[i].start + into * p.clips[i].speed))
+        }
+        at += len
+    }
+    .None
+}
+
+priv fn Project.fresh(mut p: Project) -> u64 {
+    let id = p.next_id
+    p.next_id += 1
+    id
+}
+
+priv fn need_clip(p: Project, id: u64) -> u64 fails { EditError } {
+    match p.clip_index(id) { .Some(i) => i, .None => fail EditError { message: "There is no clip $id." } }
+}
+
+priv fn need_take(p: Project, id: str) -> u64 fails { EditError } {
+    match p.take_index(id) { .Some(i) => i, .None => fail EditError { message: "There is no take $id." } }
+}
+
+priv fn need_finite(v: f64, what: str) fails { EditError } {
+    if !std.f64.is_finite(v) { fail EditError { message: "$what must be a number." } }
+}
+
+/// Adds a take and puts all of it on the timeline. `at` splits whatever is there; `.None` appends.
+/// Returns the new clip's id.
+pub fn Project.add_take(mut p: Project, move take: Take, at: Option<f64>) -> u64 fails { EditError } {
+    if take.duration < MIN_CLIP { fail EditError { message: "That recording is too short to use." } }
+    if p.take_index(take.id) is .Some(_) { fail EditError { message: "Take ${take.id} already exists." } }
+    let id = take.id.clone()
+    let end = take.duration
+    p.takes.push(move take)
+    p.place(id, 0.0, end, at)?
+}
+
+/// Places a stretch of an existing take on the timeline.
+pub fn Project.place(mut p: Project, take: str, start: f64, end: f64, at: Option<f64>) -> u64 fails { EditError } {
+    need_finite(start, "start")?
+    need_finite(end, "end")?
+    let ti = need_take(p, take)?
+    let s = std.num.clamp<f64>(start, 0.0, p.takes[ti].duration)
+    let e = std.num.clamp<f64>(end, 0.0, p.takes[ti].duration)
+    if e - s < MIN_CLIP { fail EditError { message: "A clip must be at least 0.1 seconds long." } }
+    let ix = match at {
+        .None => p.clips.len()
+        .Some(t) => p.open_gap(t)?
+    }
+    let id = p.fresh()
+    p.insert_clip(ix, Clip { id, take: take.clone(), start: s, end: e })
+    id
+}
+
+/// Index at which something can be inserted at second `t`, splitting a clip if `t` is inside one.
+priv fn Project.open_gap(mut p: Project, t: f64) -> u64 fails { EditError } {
+    need_finite(t, "position")?
+    if t <= 0.0 || p.clips.len() == 0 { return 0 }
+    if t >= p.duration() - 0.001 { return p.clips.len() }
+    let .Some((ix, src)) = p.locate(t) else { return p.clips.len() }
+    let c = p.clips[ix].clone()
+    // Close to an edge there is nothing worth splitting off.
+    if src - c.start < MIN_CLIP { return ix }
+    if c.end - src < MIN_CLIP { return ix + 1 }
+    p.cut_clip(ix, src)
+    ix + 1
+}
+
+priv fn Project.cut_clip(mut p: Project, ix: u64, src: f64) {
+    let right = p.clips[ix].clone()
+    right.id = p.fresh()
+    right.start = src
+    p.clips[ix].end = src
+    p.insert_clip(ix + 1, move right)
+}
+
+/// Rebuilds the list with `c` at `ix`, or at the end when `ix` is past it.
+priv fn Project.insert_clip(mut p: Project, ix: u64, move c: Clip) {
+    p.clips.push(move c)
+    let i = p.clips.len() - 1
+    while i > ix {
+        p.clips.swap(i - 1, i)
+        i -= 1
+    }
+}
+
+priv fn Project.take_clip(mut p: Project, ix: u64) -> Clip fails { EditError } {
+    try { p.clips.remove(ix)? } catch { NotFound { .. } => fail EditError { message: "There is no clip at $ix." } }
+}
+
+/// Splits the clip under second `t`. Returns the id of the right-hand part.
+pub fn Project.split(mut p: Project, t: f64) -> u64 fails { EditError } {
+    need_finite(t, "time")?
+    let .Some((ix, src)) = p.locate(t) else { fail EditError { message: "The timeline is empty." } }
+    if src - p.clips[ix].start < MIN_CLIP || p.clips[ix].end - src < MIN_CLIP {
+        fail EditError { message: "Too close to the edge of a clip to split." }
+    }
+    p.cut_clip(ix, src)
+    p.clips[ix + 1].id
+}
+
+pub fn Project.remove(mut p: Project, id: u64) fails { EditError } {
+    let ix = need_clip(p, id)?
+    let _ = p.take_clip(ix)?
+}
+
+/// Moves a clip so it ends up at position `to` in the list.
+pub fn Project.move_clip(mut p: Project, id: u64, to: u64) fails { EditError } {
+    let ix = need_clip(p, id)?
+    let c = p.take_clip(ix)?
+    p.insert_clip(to, move c)
+}
+
+/// Sets a clip's in and out points, in take seconds. Dragging past the media stops at its edge.
+pub fn Project.trim(mut p: Project, id: u64, start: f64, end: f64) fails { EditError } {
+    need_finite(start, "start")?
+    need_finite(end, "end")?
+    let ix = need_clip(p, id)?
+    let ti = need_take(p, p.clips[ix].take)?
+    let max = p.takes[ti].duration
+    let s = std.num.clamp<f64>(start, 0.0, max - MIN_CLIP)
+    let e = std.num.clamp<f64>(end, 0.0, max)
+    if e - s < MIN_CLIP { fail EditError { message: "A clip must be at least 0.1 seconds long." } }
+    p.clips[ix].start = s
+    p.clips[ix].end = e
+}
+
+pub fn Project.set_speed(mut p: Project, id: u64, speed: f64) fails { EditError } {
+    need_finite(speed, "speed")?
+    let ix = need_clip(p, id)?
+    if speed < 0.25 || speed > 8.0 { fail EditError { message: "Speed must be between 0.25 and 8." } }
+    p.clips[ix].speed = speed
+}
+
+pub fn Project.set_volume(mut p: Project, id: u64, volume: f64) fails { EditError } {
+    need_finite(volume, "volume")?
+    let ix = need_clip(p, id)?
+    p.clips[ix].volume = std.num.clamp<f64>(volume, 0.0, 2.0)
+}
+
+/// Deletes timeline seconds `from..to` and closes the gap.
+pub fn Project.cut_range(mut p: Project, from: f64, to: f64) fails { EditError } {
+    need_finite(from, "from")?
+    need_finite(to, "to")?
+    let a = std.num.max<f64>(from, 0.0)
+    let b = std.num.min<f64>(to, p.duration())
+    if b - a < 0.02 { fail EditError { message: "Nothing to cut in that range." } }
+    let kept: Vec<Clip> = []
+    let at: f64 = 0.0
+    for i in 0..p.clips.len() {
+        let c = p.clips[i].clone()
+        let len = c.length()
+        let lo = std.num.max<f64>(a, at)
+        let hi = std.num.min<f64>(b, at + len)
+        if hi <= lo {
+            kept.push(move c)
+        } else {
+            let left_end = c.start + (lo - at) * c.speed
+            let right_start = c.start + (hi - at) * c.speed
+            let left_ok = left_end - c.start >= MIN_CLIP
+            if left_ok { kept.push(Clip { end: left_end, ..c.clone() }) }
+            if c.end - right_start >= MIN_CLIP {
+                let id = if left_ok { p.fresh() } else { c.id }
+                kept.push(Clip { id, start: right_start, ..c.clone() })
+            }
+        }
+        at += len
+    }
+    p.clips = move kept
+}
+
+// ---- zooms ----
+
+pub fn Project.add_zoom(mut p: Project, take: str, start: f64, end: f64, scale: f64, focus: Option<(f64, f64)>) -> u64 fails { EditError } {
+    need_finite(start, "start")?
+    need_finite(end, "end")?
+    need_finite(scale, "scale")?
+    let ti = need_take(p, take)?
+    let s = std.num.max<f64>(start, 0.0)
+    let e = std.num.min<f64>(end, p.takes[ti].duration)
+    if e - s < 0.3 { fail EditError { message: "A zoom must last at least 0.3 seconds." } }
+    for z in p.takes[ti].zooms {
+        if s < z.end && e > z.start { fail EditError { message: "That overlaps zoom ${z.id}." } }
+    }
+    let id = p.fresh()
+    let (follow, x, y) = match focus {
+        .Some((fx, fy)) => (false, std.num.clamp<f64>(fx, 0.0, 1.0), std.num.clamp<f64>(fy, 0.0, 1.0))
+        .None => { let mid: f64 = 0.5; (true, mid, mid) }
+    }
+    p.takes[ti].zooms.push(Zoom { id, start: s, end: e, scale: std.num.clamp<f64>(scale, 1.1, 5.0), follow, x, y })
+    p.takes[ti].zooms.sort_by { a, b => if a.start < b.start { Ordering.Less } else { Ordering.Greater } }
+    id
+}
+
+pub fn Project.find_zoom(p: Project, id: u64) -> Option<(u64, u64)> {
+    for t in 0..p.takes.len() {
+        for z in 0..p.takes[t].zooms.len() { if p.takes[t].zooms[z].id == id { return .Some((t, z)) } }
+    }
+    .None
+}
+
+pub fn Project.remove_zoom(mut p: Project, id: u64) fails { EditError } {
+    let .Some((t, z)) = p.find_zoom(id) else { fail EditError { message: "There is no zoom $id." } }
+    let _ = p.takes[t].zooms.remove(z) ?? Zoom { id: 0, start: 0.0, end: 0.0 }
+}
+
+pub fn Project.set_zoom_scale(mut p: Project, id: u64, scale: f64) fails { EditError } {
+    need_finite(scale, "scale")?
+    let .Some((t, z)) = p.find_zoom(id) else { fail EditError { message: "There is no zoom $id." } }
+    p.takes[t].zooms[z].scale = std.num.clamp<f64>(scale, 1.1, 5.0)
+}
+
+// ---- words ----
+
+/// A spoken word with the timeline seconds it plays at.
+pub struct Spoken { pub t0: f64, pub t1: f64, pub text: str }
+
+/// The transcript as the edited timeline says it.
+pub fn Project.transcript(p: Project) -> Vec<Spoken> {
+    let out: Vec<Spoken> = []
+    let at: f64 = 0.0
+    for c in p.clips {
+        if p.take_index(c.take) is .Some(ti) {
+            for w in p.takes[ti].words {
+                let mid = (w.t0 + w.t1) * 0.5
+                if mid < c.start || mid >= c.end { continue }
+                let t0 = at + (std.num.max<f64>(w.t0, c.start) - c.start) / c.speed
+                let t1 = at + (std.num.min<f64>(w.t1, c.end) - c.start) / c.speed
+                out.push(Spoken { t0, t1, text: w.text.clone() })
+            }
+        }
+        at += c.length()
+    }
+    out
+}
+
+/// Bare lower-case letters of a word, for matching fillers.
+pub fn plain_word(w: str) -> str {
+    let out = ""
+    for i in 0..w.len() {
+        let b = w.byte(i)
+        if b >= 'A' && b <= 'Z' { let l: u8 = b + 32; push_ascii(mut out, l) } else if b >= 'a' && b <= 'z' { push_ascii(mut out, b) }
+    }
+    out
+}
+
+priv fn push_ascii(mut out: str, b: u8) {
+    let one: [u8; 1] = [b]
+    out.push(std.text.from_utf8_slice(one) ?? "")
+}
+
+pub fn is_filler(w: str) -> bool {
+    let p = plain_word(w)
+    p == "um" || p == "uh" || p == "umm" || p == "uhh" || p == "erm" || p == "er" || p == "hmm" || p == "mm" || p == "uhm" || p == "un"
+}
+
+/// The longest it could take to say `text`, in seconds.
+pub fn longest_said(text: str) -> f64 {
+    let t: f64 = 0.0
+    for part in text.split(" ") { if part.len() > 0 { t += 0.4 + 0.08 * part.len().to_f64() } }
+    t
+}
+
+/// The recogniser sometimes returns a few words as one, and stretches the last word before a
+/// silence across it. One entry per word, none longer than it could take to say.
+pub fn tidy_words(words: Vec<Word>) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for w in words {
+        let parts: Vec<str> = []
+        let letters: u64 = 0
+        for part in w.text.split(" ") { if part.len() > 0 { letters += part.len(); parts.push(part.clone()) } }
+        let longest = longest_said(w.text)
+        let span = std.num.min<f64>(std.num.max<f64>(w.t1 - w.t0, 0.0), longest)
+        let t = w.t0
+        for part in parts {
+            let next = t + span * part.len().to_f64() / letters.to_f64()
+            out.push(Word { t0: t, t1: next, text: part.clone() })
+            t = next
+        }
+    }
+    out
+}
+
+/// Cuts filler words and every silence longer than `max_pause`, leaving a short breath.
+/// Needs a transcript. Returns how many seconds were removed.
+pub fn Project.tighten(mut p: Project, max_pause: f64, fillers: bool) -> f64 fails { EditError } {
+    need_finite(max_pause, "max_pause")?
+    let words = p.transcript()
+    if words.len() == 0 { fail EditError { message: "There is no transcript yet. Transcribe a take first." } }
+    let pause = std.num.max<f64>(max_pause, 0.25)
+    let breath: f64 = 0.12
+    let before = p.duration()
+    let cuts: Vec<(f64, f64)> = []
+    let last: f64 = -1.0
+    let (um0, um1): (f64, f64) = (-1.0, -1.0) // the fillers since the last kept word
+    for w in words {
+        if fillers && is_filler(w.text) {
+            if um0 < 0.0 { um0 = w.t0 }
+            um1 = w.t1
+            continue
+        }
+        if um0 >= 0.0 {
+            // All of the filler goes, even where it runs close to a word.
+            let a = if last < 0.0 { std.num.max<f64>(um0 - 0.03, 0.0) } else { std.num.min<f64>(last + breath, std.num.max<f64>(um0 - 0.03, last)) }
+            let b = std.num.max<f64>(w.t0 - breath, std.num.min<f64>(um1 + 0.03, w.t0))
+            cuts.push((a, b))
+        } else if last >= 0.0 && w.t0 - last > pause {
+            cuts.push((last + breath, w.t0 - breath))
+        }
+        last = w.t1
+        um0 = -1.0
+    }
+    let i = cuts.len()
+    while i > 0 { // back to front, so earlier times stay valid
+        i -= 1
+        let (a, b) = cuts[i]
+        if b - a >= 0.02 { p.cut_range(a, b)? }
+    }
+    before - p.duration()
+}
+
+// ---- style ----
+
+pub fn valid_aspect(a: str) -> bool { a == "16:9" || a == "9:16" || a == "1:1" || a == "4:5" }
+
+/// Export size in pixels for an aspect, with `short` pixels on the shorter side.
+pub fn canvas_size(aspect: str, short: u64) -> (u64, u64) {
+    let even = short / 2 * 2
+    if aspect == "9:16" { (even, even * 16 / 9 / 2 * 2) }
+    else if aspect == "1:1" { (even, even) }
+    else if aspect == "4:5" { (even, even * 5 / 4 / 2 * 2) }
+    else { (even * 16 / 9 / 2 * 2, even) }
+}

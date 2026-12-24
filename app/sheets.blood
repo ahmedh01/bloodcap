@@ -1,0 +1,162 @@
+/// Record and export sheets, and the small panel that floats while recording.
+namespace studio
+
+/// Darkens the window and centres a card on it.
+priv fn shade_box(mut v: ui.View<Msg>) -> ui.Box {
+    let shade = v.style(ui.Style { bg: .Some(veil(0x000000u32, 0.55)), overlay: true })
+    ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: shade }
+}
+
+priv fn card_box(mut v: ui.View<Msg>, w: f32) -> ui.Box {
+    let card = v.style(ui.Style { bg: .Some(ink(PANEL)), radius: 14.0, border_w: 1.0, border: .Some(ink(LINE)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.6 })
+    ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 14.0, style: card, pad: ui.Insets.all(22.0) }
+}
+
+priv fn pick_row(mut v: ui.View<Msg>, ix: u64, symbol: str, name: str, note: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(if on { veil(ARTERY, 0.30) } else { ink(RAISED) }), hover_bg: .Some(if on { veil(ARTERY, 0.38) } else { ink(LIFTED) }), radius: 8.0 })
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 38.0 }, gap: 10.0, align: .Center, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("s", symbol, 18.0, 13.0, 1u8, .Color { color: ink(if on { BRIGHT } else { MUTED }) })
+        say(mut v, "name", name, 13.0, ui.FACE_MEDIUM, BONE)
+        say(mut v, "note", note, 12.0, ui.FACE_REGULAR, MUTED)
+    }
+}
+
+priv fn short_text(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let end = most
+    while end > 0 && (s.byte(end) & 0xC0u8) == 0x80u8 { end -= 1 } // not inside a character
+    "${s[..end]}..."
+}
+
+pub fn draw_record_sheet(a: App, mut v: ui.View<Msg>) {
+    let shade = shade_box(mut v)
+    v.col("sheet", shade) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Sheet { sheet: .Closed })
+        let card = card_box(mut v, 540.0)
+        v.col("card", card) { mut v => record_card(a, mut v) }
+    }
+}
+
+priv fn record_card(a: App, mut v: ui.View<Msg>) {
+    v.col("in", ui.Box { gap: 14.0 }) { mut v =>
+        say(mut v, "title", if a.p.clips.len() > 0 { "Record another clip" } else { "New recording" }, 18.0, ui.FACE_BOLD, BONE)
+        if !a.screen_ok {
+            say(mut v, "p1", "macOS needs your OK before $PRODUCT can see the screen.", 13.0, ui.FACE_REGULAR, BONE)
+            say(mut v, "p2", "Turn it on in System Settings, then quit and open $PRODUCT again.", 13.0, ui.FACE_REGULAR, MUTED)
+            v.row("b", ui.Box { gap: 10.0 }) { mut v =>
+                press(mut v, "ask", "lock.open", "Allow screen recording", true, .Fill, 36.0, .Primary, .AskScreen)
+                press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 36.0, .Quiet, .Sheet { sheet: .Closed })
+            }
+            return
+        }
+        heading(mut v, "h1", "What to record")
+        if a.sources is .Some(s) {
+            v.scroll("list", ui.Box { h: .Fixed { pt: 150.0 }, gap: 6.0 }) { mut v =>
+                for i in 0..s.displays.len() {
+                    let d = s.displays[i]
+                    pick_row(mut v, i, "display", d.name, "${d.w} x ${d.h}", a.cfg.window == 0 && a.cfg.display == d.id, .UseDisplay { id: d.id })
+                }
+                for i in 0..s.windows.len() {
+                    let w = s.windows[i]
+                    pick_row(mut v, 1000 + i, "macwindow", short_text(w.name, 24), short_text(w.title, 44), a.cfg.window == w.id, .UseWindow { id: w.id })
+                }
+            }
+            heading(mut v, "h2", "Camera")
+            v.row("cams", ui.Box { gap: 6.0 }) { mut v =>
+                press(mut v, "none", "video.slash", "No camera", true, .Fill, 32.0, if a.cfg.camera.len() == 0 { .On } else { .Quiet }, .UseCamera { id: "" })
+                for i in 0..std.num.min<u64>(s.cameras.len(), 3) {
+                    let c = s.cameras[i]
+                    press(mut v, "cam $i", "video", short_text(c.name, 16), true, .Fill, 32.0, if a.cfg.camera == c.id { .On } else { .Quiet }, .UseCamera { id: c.id.clone() })
+                }
+            }
+        } else { say(mut v, "wait", "Looking for screens and windows...", 13.0, ui.FACE_REGULAR, MUTED) }
+        flip(mut v, "mic", "Microphone", a.cfg.mic, .UseMic)
+        flip(mut v, "sys", "Sound from the Mac", a.cfg.system, .UseSystem)
+        if a.p.clips.len() > 0 {
+            heading(mut v, "h3", "Where it goes")
+            choice(mut v, "where", ["At the end", "At the playhead (${clock(a.playhead)})"], if a.at_playhead { 1 } else { 0 }) { i => Msg.AtPlayhead { on: i == 1 } }
+        }
+        flip(mut v, "agents", "Let AI agents start and stop recordings", a.agents_record, .AgentsRecord)
+        v.row("b", ui.Box { gap: 10.0 }) { mut v =>
+            press(mut v, "go", "record.circle", "Start recording", true, .Fill, 38.0, .Primary, .Record)
+            press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
+        }
+    }
+}
+
+pub fn draw_export_sheet(a: App, mut v: ui.View<Msg>) {
+    let shade = shade_box(mut v)
+    v.col("sheet", shade) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Sheet { sheet: .Closed })
+        let card = card_box(mut v, 420.0)
+        v.col("card", card) { mut v => export_card(a, mut v) }
+    }
+}
+
+priv fn export_card(a: App, mut v: ui.View<Msg>) {
+    v.col("in", ui.Box { gap: 14.0 }) { mut v =>
+        say(mut v, "title", "Export", 18.0, ui.FACE_BOLD, BONE)
+        let sizes: Vec<u64> = [720, 1080, 1440, 2160]
+        let on: u64 = 0
+        for i in 0..sizes.len() { if sizes[i] == a.short { on = i } }
+        choice(mut v, "size", ["720p", "1080p", "1440p", "4K"], on) { i =>
+            let all: Vec<u64> = [720, 1080, 1440, 2160]
+            Msg.ExportSize { short: all[i] }
+        }
+        let (w, h) = canvas_size(a.p.style.aspect, a.short)
+        say(mut v, "what", "$w x $h, 60 frames a second, ${clock(a.p.duration())} long, MP4", 12.5, ui.FACE_REGULAR, MUTED)
+        if a.exported.len() > 0 { press(mut v, "show", "folder", "Show the last export", true, .Fill, 32.0, .Quiet, .Reveal) }
+        v.row("b", ui.Box { gap: 10.0 }) { mut v =>
+            press(mut v, "go", "square.and.arrow.up", "Export", true, .Fill, 38.0, .Primary, .Export)
+            press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
+        }
+    }
+}
+
+pub const HUD_W: f32 = 60.0
+pub const HUD_H: f32 = 238.0
+
+/// The recording panel: a slim column that sits at the edge of the screen. Anywhere that is not
+/// a button drags it.
+pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
+    let .Some(r) = a.rec else { return }
+    let st = v.style(ui.Style { bg: .Some(ink(NIGHT)), radius: 20.0, border_w: 1.0, border: .Some(veil(BRIGHT, 0.45)) })
+    v.stack("hud", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+        v.button_box("grab", "Move this panel", .Fill, .Fill, clear, .GrabPanel)
+        v.on_drag { ev => if ev.kind is .Start { .Some(Msg.GrabPanel) } else { Option<Msg>.None } }
+        v.col("all", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 9.0) }) { mut v =>
+            v.col("info", ui.Box { w: .Fill, h: .Fixed { pt: 86.0 }, gap: 5.0, align: .Center }) { mut v =>
+                v.decorative()
+                let bar = v.style(ui.Style { corners: .Capsule, bg: .Some(veil(BONE, if r.moving { 0.6 } else { 0.25 })) })
+                v.rect("grip", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 4.0 }, style: bar })
+                if r.begun {
+                    v.system_symbol("dot", if r.paused { "pause.circle.fill" } else { "drop.fill" }, 24.0, 19.0, 2u8, .Color { color: ink(if r.paused { MUTED } else { BRIGHT }) })
+                    say(mut v, "time", whole_clock(r.seconds), 13.0, ui.FACE_MONO, BONE)
+                    let note = if r.stopping { "Saving" } else if r.sure { "Delete?" } else if r.paused { "Paused" } else if r.by_agent { "Agent" } else { "" }
+                    if note.len() > 0 { say(mut v, "note", note, 10.0, ui.FACE_MEDIUM, if r.sure { BRIGHT } else { MUTED }) }
+                } else {
+                    let left = if r.begin_ns > a.now_ns { (r.begin_ns - a.now_ns) / 1_000_000_000 + 1 } else { 0 }
+                    say(mut v, "count", if left > 0 { "$left" } else { "..." }, 30.0, ui.FACE_BOLD, BONE)
+                    say(mut v, "soon", "Starting", 10.0, ui.FACE_MEDIUM, MUTED)
+                }
+            }
+            if r.stopping { return }
+            if !r.begun {
+                v.space()
+                press(mut v, "no", "xmark", "Cancel", false, .Fill, 38.0, .Quiet, .DropRecord)
+                return
+            }
+            press(mut v, "pause", if r.paused { "play.fill" } else { "pause.fill" }, if r.paused { "Resume" } else { "Pause" }, false, .Fill, 40.0, .Quiet, .PauseRecord)
+            press(mut v, "stop", "stop.fill", "Stop recording", false, .Fill, 40.0, .Primary, .StopRecord)
+            press(mut v, "drop", if r.sure { "trash.fill" } else { "trash" }, if r.sure { "Press again to delete this recording" } else { "Delete this recording" }, false, .Fill, 32.0, if r.sure { .On } else { .Bare }, .DropRecord)
+        }
+    }
+}
+
+/// `m:ss`
+priv fn whole_clock(t: f64) -> str {
+    let s = std.num.max<f64>(t, 0.0).to_u64()
+    "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+}

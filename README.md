@@ -1,0 +1,60 @@
+# BloodCap
+
+Capture now. Add more later.
+
+A screen recorder and editor for macOS, written in [Blood](https://blood-lang.org). Pause and resume a
+recording, and add another clip to the timeline whenever you like: at the end or right at the playhead.
+
+## Build and open
+
+```bash
+scripts/bundle.sh && open build/BloodCap.app
+```
+
+Needs Blood 0.0.22 and the Xcode command line tools. macOS asks for Screen Recording the first time you
+record; turn it on, then quit and open BloodCap again. A rebuild signed ad hoc makes macOS ask again. To
+avoid that, set `SIGN_ID` to one of the names from `security find-identity -v -p codesigning`.
+
+Projects live in `~/Movies/BloodCap`.
+
+## Editing
+
+| Do | How |
+| --- | --- |
+| Record another clip | Record a clip, or Cmd-R. Choose the end or the playhead |
+| Pause and resume | The small panel at the right edge while recording. Drag it anywhere; it stays there next time |
+| Reorder, trim | Drag a clip, or its edges |
+| Split, zoom, delete | S, Z, Backspace |
+| Play | Space |
+| Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |
+| Cut by word | Words tab: Transcribe, click the first and last word, Cut |
+| Shorts and reels | 9:16, then Fill and follow in Look |
+
+## Agents
+
+```bash
+claude mcp add bloodcap -- "$PWD/build/BloodCap.app/Contents/MacOS/bloodcap" mcp
+```
+
+Any MCP client that runs a command works the same way. Then ask things like "cut the pauses, zoom in where I
+click and export it for reels". Agents use the same edits as the window; open projects update live and Cmd-Z
+undoes an agent's edit. Agents can record only while the app is open and "Let AI agents start and stop
+recordings" is on in the record sheet. It is off to begin with, and every recording starts with a countdown
+you can cancel.
+
+## Code
+
+- `core/` project model, motion maths, storage. Pure Blood, tested.
+- `app/` the windows. `state.blood` decides, `draw.blood` and `sheets.blood` draw, `run.blood` does the work.
+- `agent/` the MCP server, and the inbox it uses to reach the open app.
+- `native/` the calls into ScreenCaptureKit, AVFoundation, Core Image and Speech.
+
+```bash
+blood test
+```
+
+```bash
+scripts/check.sh
+```
+
+The second one records, edits, plays and exports for real, using a made-up picture in place of the screen.

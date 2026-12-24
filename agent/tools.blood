@@ -1,0 +1,362 @@
+/// The tools agents get. Every edit goes through the same functions as the window.
+namespace studio
+
+pub struct Tool {
+    pub name: str
+    pub about: str
+    /// JSON for the schema's `properties` and `required`.
+    pub props: str
+    pub needed: str = "[]"
+    pub reads: bool = false
+}
+
+pub enum Reply { Text { text: str }, Picture { png: Vec<u8>, note: str } }
+
+priv const P: str = "\"project\":{\"type\":\"string\",\"description\":\"Project id from list_projects\"}"
+
+priv fn num(name: str, about: str) -> str { ",\"$name\":{\"type\":\"number\",\"description\":\"$about\"}" }
+priv fn flag(name: str, about: str) -> str { ",\"$name\":{\"type\":\"boolean\",\"description\":\"$about\"}" }
+priv fn word(name: str, about: str) -> str { ",\"$name\":{\"type\":\"string\",\"description\":\"$about\"}" }
+
+pub fn tools() -> Vec<Tool> {
+    [
+        Tool { name: "list_projects", about: "List the user's recordings with length and clip count.", props: "", reads: true }
+        Tool { name: "create_project", about: "Create an empty project.", props: "\"name\":{\"type\":\"string\"}", needed: "[\"name\"]" }
+        Tool { name: "get_timeline", about: "Read a project: clips in play order, takes, zooms, style and background names. Call this before editing. All seconds are timeline seconds unless a field says take seconds.", props: P.clone(), needed: "[\"project\"]", reads: true }
+        Tool { name: "look", about: "See the edited video at one moment, as an image. Use it to check edits.", props: "$P${num("seconds", "Timeline seconds")}", needed: "[\"project\",\"seconds\"]", reads: true }
+        Tool { name: "split_clip", about: "Split the clip playing at a moment into two.", props: "$P${num("seconds", "Timeline seconds")}", needed: "[\"project\",\"seconds\"]" }
+        Tool { name: "cut_range", about: "Remove a stretch of the timeline and close the gap.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}", needed: "[\"project\",\"from\",\"to\"]" }
+        Tool { name: "delete_clip", about: "Remove one clip. The recording it came from stays in the project.", props: "$P${num("clip", "Clip id")}", needed: "[\"project\",\"clip\"]" }
+        Tool { name: "move_clip", about: "Move a clip to another place in the play order.", props: "$P${num("clip", "Clip id")}${num("position", "New position, 0 is first")}", needed: "[\"project\",\"clip\",\"position\"]" }
+        Tool { name: "trim_clip", about: "Set where a clip starts and ends inside its take.", props: "$P${num("clip", "Clip id")}${num("start", "Take seconds")}${num("end", "Take seconds")}", needed: "[\"project\",\"clip\",\"start\",\"end\"]" }
+        Tool { name: "add_clip", about: "Place part of an existing take on the timeline again.", props: "$P${word("take", "Take id")}${num("start", "Take seconds")}${num("end", "Take seconds")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\",\"take\",\"start\",\"end\"]" }
+        Tool { name: "set_clip", about: "Change a clip's speed or volume.", props: "$P${num("clip", "Clip id")}${num("speed", "0.25 to 8")}${num("volume", "0 to 2")}", needed: "[\"project\",\"clip\"]" }
+        Tool { name: "import_video", about: "Copy a movie file into the project and add it to the timeline.", props: "$P${word("path", "Full path of the movie")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\",\"path\"]" }
+        Tool { name: "add_zoom", about: "Zoom in for a stretch of time. It must stay inside one clip. Give x and y to hold on a spot; leave them out to follow the pointer.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${num("scale", "1.1 to 5, default 1.8")}${num("x", "0 is the left edge of the picture, 1 the right")}${num("y", "0 is the top, 1 the bottom")}", needed: "[\"project\",\"from\",\"to\"]" }
+        Tool { name: "delete_zoom", about: "Remove one zoom.", props: "$P${num("zoom", "Zoom id")}", needed: "[\"project\",\"zoom\"]" }
+        Tool { name: "auto_zoom", about: "Replace all zooms with ones placed where the user clicked.", props: "$P${num("scale", "1.1 to 5, default 1.8")}", needed: "[\"project\"]" }
+        Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}", needed: "[\"project\"]" }
+        Tool { name: "get_transcript", about: "Read what is said, with timeline seconds for each word.", props: P.clone(), needed: "[\"project\"]", reads: true }
+        Tool { name: "transcribe", about: "Turn speech into words on this Mac. Needs the BloodCap app open. Waits for the result.", props: P.clone(), needed: "[\"project\"]" }
+        Tool { name: "cut_silence", about: "Cut long pauses and filler words like um. Needs a transcript.", props: "$P${num("max_pause", "Longest pause to keep, in seconds. Default 0.6")}${flag("fillers", "Also cut filler words. Default true")}", needed: "[\"project\"]" }
+        Tool { name: "export_video", about: "Render the project to an MP4 in its exports folder. Returns the path. Long videos keep rendering; call export_status then.", props: "$P${num("size", "Pixels on the short side: 720, 1080, 1440 or 2160. Default 1080")}", needed: "[\"project\"]" }
+        Tool { name: "export_status", about: "Check on an export that was still running.", props: "", reads: true }
+        Tool { name: "show_in_app", about: "Open a project in the BloodCap window so the user can see it.", props: P.clone(), needed: "[\"project\"]" }
+        Tool { name: "list_screens", about: "List displays and windows that can be recorded. Needs the app open and the user's setting that lets agents record.", props: "", reads: true }
+        Tool { name: "record_start", about: "Record the user's screen as a new clip in a project, after a 3 second countdown the user can cancel. Only when the user asked for a recording. Needs the app open and the user's setting.", props: "$P${num("display", "Display id. Leave both out for the main display")}${num("window", "Window id")}${flag("microphone", "Default: the user's last choice")}${flag("mac_sound", "Default: the user's last choice")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\"]" }
+        Tool { name: "record_pause", about: "Pause the recording. Nothing is captured until record_resume.", props: "" }
+        Tool { name: "record_resume", about: "Go on with a paused recording, in the same clip.", props: "" }
+        Tool { name: "record_stop", about: "Stop and add the clip to the timeline.", props: "" }
+        Tool { name: "record_status", about: "Say whether the app is recording, paused or transcribing.", props: "", reads: true }
+    ]
+}
+
+// ---- arguments ----
+
+priv fn bad_args(e: std.json.Bad) -> EditError { EditError { message: "The arguments could not be read: $e" } }
+
+priv fn opt_num(a: std.json.Cursor, key: str) -> Option<f64> fails { EditError } {
+    try { a.opt_f64(key)? } catch { e => fail bad_args(e) }
+}
+
+priv fn need_num(a: std.json.Cursor, key: str) -> f64 fails { EditError } {
+    match opt_num(a, key)? { .Some(x) => x, .None => fail EditError { message: "Give $key." } }
+}
+
+priv fn need_id(a: std.json.Cursor, key: str) -> u64 fails { EditError } {
+    let x = need_num(a, key)?
+    if !(x >= 0.0) || x > 1.0e9 { fail EditError { message: "$key must be zero or more." } }
+    x.to_u64()
+}
+
+priv fn opt_text(a: std.json.Cursor, key: str) -> Option<str> fails { EditError } {
+    try { a.opt_str(key)? } catch { e => fail bad_args(e) }
+}
+
+priv fn need_text(a: std.json.Cursor, key: str) -> str fails { EditError } {
+    match opt_text(a, key)? { .Some(x) => x, .None => fail EditError { message: "Give $key." } }
+}
+
+priv fn opt_flag(a: std.json.Cursor, key: str) -> Option<bool> fails { EditError } {
+    try { a.opt_bool(key)? } catch { e => fail bad_args(e) }
+}
+
+/// Only projects in the library can be named, never a path.
+priv fn project_arg(a: std.json.Cursor) -> str needs { std.sys.Fs, std.sys.Env } fails { EditError } {
+    let id = need_text(a, "project")?
+    for n in list_projects() { if n == id { return "${root_dir()}/$n" } }
+    fail EditError { message: "There is no project \"$id\". Call list_projects for the ids." }
+}
+
+// ---- reading ----
+
+@derive(std.Json)
+priv struct ClipView { clip: u64, take: str, from: f64, to: f64, take_start: f64, take_end: f64, speed: f64, volume: f64 }
+@derive(std.Json)
+priv struct ZoomView { zoom: u64, from: f64, to: f64, scale: f64, follows_pointer: bool }
+@derive(std.Json)
+priv struct TakeView { take: str, name: str, seconds: f64, width: u64, height: u64, has_camera: bool, has_sound: bool, words: u64 }
+@derive(std.Json)
+priv struct TimelineView { name: str, seconds: f64, clips: Vec<ClipView>, zooms: Vec<ZoomView>, takes: Vec<TakeView>, style: Style, backgrounds: Vec<str> }
+
+priv fn round3(x: f64) -> f64 { std.f64.round(x * 1000.0) / 1000.0 }
+
+pub fn timeline_json(p: Project) -> str {
+    let clips: Vec<ClipView> = []
+    let zooms: Vec<ZoomView> = []
+    let takes: Vec<TakeView> = []
+    let names: Vec<str> = []
+    let at: f64 = 0.0
+    for c in p.clips {
+        let end = at + c.length()
+        clips.push(ClipView { clip: c.id, take: c.take.clone(), from: round3(at), to: round3(end), take_start: round3(c.start), take_end: round3(c.end), speed: c.speed, volume: c.volume })
+        if p.take_index(c.take) is .Some(ti) {
+            for z in p.takes[ti].zooms {
+                let s = std.num.max<f64>(z.start, c.start)
+                let e = std.num.min<f64>(z.end, c.end)
+                if e > s { zooms.push(ZoomView { zoom: z.id, from: round3(at + (s - c.start) / c.speed), to: round3(at + (e - c.start) / c.speed), scale: z.scale, follows_pointer: z.follow }) }
+            }
+        }
+        at = end
+    }
+    for t in p.takes { takes.push(TakeView { take: t.id.clone(), name: t.name.clone(), seconds: round3(t.duration), width: t.width, height: t.height, has_camera: t.camera.len() > 0, has_sound: t.audio_tracks > 0, words: t.words.len() }) }
+    for b in backdrops() { names.push(b.name.clone()) }
+    std.json.encode<TimelineView>(TimelineView { name: p.name.clone(), seconds: round3(at), clips, zooms, takes, style: p.style.clone(), backgrounds: names })
+}
+
+@derive(std.Json)
+priv struct ProjectView { project: str, name: str, seconds: f64, clips: u64 }
+
+// ---- doing ----
+
+priv fn said(text: str) -> Reply { .Text { text: text.clone() } }
+
+/// What an edit left behind, so the agent need not ask again.
+priv fn after(dir: str, done: str) -> Reply needs { std.sys.Fs } fails { EditError } {
+    let p = load(dir)?
+    said("$done The video is now ${clock(p.duration())} long with ${p.clips.len()} clips.")
+}
+
+/// Adds a zoom given in timeline seconds.
+pub fn Project.zoom_on_timeline(mut p: Project, from: f64, to: f64, scale: f64, focus: Option<(f64, f64)>) -> u64 fails { EditError } {
+    let .Some((ix, src)) = p.locate(from) else { fail EditError { message: "The timeline is empty." } }
+    let c = p.clips[ix].clone()
+    p.add_zoom(c.take, src, std.num.min<f64>(src + (to - from) * c.speed, c.end), scale, focus)?
+}
+
+priv fn restyle(mut p: Project, a: std.json.Cursor) fails { EditError } {
+    let s = p.style.clone()
+    if opt_text(a, "aspect")? is .Some(x) {
+        if !valid_aspect(x) { fail EditError { message: "aspect must be 16:9, 9:16, 1:1 or 4:5." } }
+        s.aspect = x.clone()
+    }
+    if opt_text(a, "framing")? is .Some(x) {
+        if x != "fit" && x != "fill" { fail EditError { message: "framing must be fit or fill." } }
+        s.framing = x.clone()
+    }
+    if opt_text(a, "background")? is .Some(x) {
+        let all = backdrops()
+        let hit: Option<u64> = .None
+        for i in 0..all.len() { if plain_word(all[i].name) == plain_word(x) { hit = .Some(i) } }
+        match hit { .Some(i) => s.background = i, .None => fail EditError { message: "There is no background \"$x\"." } }
+    }
+    if opt_num(a, "padding")? is .Some(x) { s.padding = std.num.clamp<f64>(x, 0.0, 0.2) }
+    if opt_num(a, "corners")? is .Some(x) { s.radius = std.num.clamp<f64>(x, 0.0, 0.06) }
+    if opt_num(a, "shadow")? is .Some(x) { s.shadow = std.num.clamp<f64>(x, 0.0, 1.0) }
+    if opt_num(a, "pointer_size")? is .Some(x) { s.cursor = std.num.clamp<f64>(x, 0.0, 3.0) }
+    if opt_flag(a, "camera")? is .Some(x) { s.camera = x }
+    if opt_num(a, "camera_size")? is .Some(x) { s.camera_size = std.num.clamp<f64>(x, 0.1, 0.5) }
+    if opt_flag(a, "captions")? is .Some(x) {
+        if x && p.transcript().len() == 0 { fail EditError { message: "Captions need a transcript. Call transcribe first." } }
+        s.captions = x
+    }
+    if opt_num(a, "caption_size")? is .Some(x) { s.caption_size = std.num.clamp<f64>(x, 0.02, 0.09) }
+    p.style = move s
+}
+
+/// Asks the app, and turns a no into a failed tool call.
+priv fn app_says(a: Ask) -> Answer needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { EditError } {
+    let r = ask_app(a)?
+    if !r.ok { fail EditError { message: r.text.clone() } }
+    r
+}
+
+/// Waits until the app is idle, for at most `seconds`.
+priv fn wait_for_app(seconds: u64) -> Answer needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { EditError } {
+    let last = app_says(Ask { verb: "status" })?
+    let turns: u64 = 0
+    while last.busy && turns < seconds * 2 {
+        std.time.sleep(std.time.millis(500))
+        last = app_says(Ask { verb: "status" })?
+        turns += 1
+    }
+    last
+}
+
+/// Watches the export for a while. Clients give up on a silent call after about a minute.
+priv fn watch_export(out: str) -> Reply needs { Engine, std.sys.Clock } fails { EditError } {
+    let x = Engine.export_progress()
+    for _ in 0..450u64 {
+        if x < 0.0 || x == 2.0 { break }
+        std.time.sleep(std.time.millis(100))
+        x = Engine.export_progress()
+    }
+    if x == 2.0 { return said(if out.len() > 0 { "Exported to $out" } else { "The export is finished." }) }
+    if x == -2.0 { return said("Nothing is being exported.") }
+    if x < 0.0 { fail EditError { message: "The export failed. ${export_error()}" } }
+    said("Still exporting, ${percent(x)} done.${if out.len() > 0 { " It will be at $out" } else { "" }} Call export_status to check.")
+}
+
+pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.Host } fails { EditError } {
+    if name == "list_projects" {
+        let all: Vec<ProjectView> = []
+        for n in list_projects() {
+            let got: Option<Project> = try load("${root_dir()}/$n")
+            if got is .Some(p) { all.push(ProjectView { project: n.clone(), name: p.name.clone(), seconds: round3(p.duration()), clips: p.clips.len() }) }
+        }
+        return said(std.json.encode<Vec<ProjectView>>(all))
+    }
+    if name == "create_project" { return said("Created project ${folder_of(create(need_text(a, "name")?)?)}.") }
+    if name == "export_status" { return watch_export("")? }
+    if name == "list_screens" { return said(app_says(Ask { verb: "sources" })?.text) }
+    if name == "record_status" { return said(app_says(Ask { verb: "status" })?.text) }
+    if name == "record_pause" { return said(app_says(Ask { verb: "pause" })?.text) }
+    if name == "record_resume" { return said(app_says(Ask { verb: "resume" })?.text) }
+    if name == "record_stop" {
+        let _ = app_says(Ask { verb: "stop" })?
+        let r = wait_for_app(40)?
+        return said(if r.busy { r.text } else { "Stopped. The clip is on the timeline. ${r.text}" })
+    }
+    let known = false
+    for t in tools() { if t.name == name { known = true } }
+    if !known { fail EditError { message: "There is no tool \"$name\"." } }
+    let dir = project_arg(a)?
+    if name == "get_timeline" { return said(timeline_json(load(dir)?)) }
+    if name == "look" {
+        let t = need_num(a, "seconds")?
+        let png = "${agent_dir()}/look-${mono_ns()}.png"
+        try { std.sys.Fs.make_dir_all(agent_dir())? } catch { e => fail EditError { message: "Could not write the picture: ${e.kind}" } }
+        render_still(dir, load(dir)?, t, 1280, png)?
+        let bytes = std.sys.Fs.read(png) ?? []
+        let _: Option<()> = try std.sys.Fs.remove(png)
+        if bytes.len() == 0 { fail EditError { message: "Could not read the picture back." } }
+        return .Picture { png: bytes, note: "Frame at ${clock(t)}" }
+    }
+    if name == "split_clip" {
+        let t = need_num(a, "seconds")?
+        let id = update(dir) { mut p => p.split(t)? }?
+        return after(dir, "Split. The right part is clip $id.")?
+    }
+    if name == "cut_range" {
+        let (from, to) = (need_num(a, "from")?, need_num(a, "to")?)
+        update(dir) { mut p => p.cut_range(from, to)? }?
+        return after(dir, "Cut.")?
+    }
+    if name == "delete_clip" {
+        let id = need_id(a, "clip")?
+        update(dir) { mut p => p.remove(id)? }?
+        return after(dir, "Deleted.")?
+    }
+    if name == "move_clip" {
+        let (id, to) = (need_id(a, "clip")?, need_id(a, "position")?)
+        update(dir) { mut p => p.move_clip(id, to)? }?
+        return after(dir, "Moved.")?
+    }
+    if name == "trim_clip" {
+        let id = need_id(a, "clip")?
+        let (s, e) = (need_num(a, "start")?, need_num(a, "end")?)
+        update(dir) { mut p => p.trim(id, s, e)? }?
+        return after(dir, "Trimmed.")?
+    }
+    if name == "add_clip" {
+        let take = need_text(a, "take")?
+        let (s, e) = (need_num(a, "start")?, need_num(a, "end")?)
+        let at = opt_num(a, "at")?
+        let id = update(dir) { mut p => p.place(take, s, e, at)? }?
+        return after(dir, "Added clip $id.")?
+    }
+    if name == "set_clip" {
+        let id = need_id(a, "clip")?
+        let speed = opt_num(a, "speed")?
+        let volume = opt_num(a, "volume")?
+        update(dir) { mut p =>
+            if speed is .Some(x) { p.set_speed(id, x)? }
+            if volume is .Some(x) { p.set_volume(id, x)? }
+        }?
+        return after(dir, "Changed.")?
+    }
+    if name == "import_video" {
+        let path = need_text(a, "path")?
+        let at = opt_num(a, "at")?
+        let take = import_take(dir, load(dir)?, path)?
+        let id = update(dir) { mut p => p.add_take(move take, at)? }?
+        return after(dir, "Imported as clip $id.")?
+    }
+    if name == "add_zoom" {
+        let (from, to) = (need_num(a, "from")?, need_num(a, "to")?)
+        let scale = opt_num(a, "scale")? ?? 1.8
+        let x = opt_num(a, "x")?
+        let y = opt_num(a, "y")?
+        let mid: f64 = 0.5
+        let focus: Option<(f64, f64)> = if x is .None && y is .None { .None } else { .Some((x ?? mid, y ?? mid)) }
+        let id = update(dir) { mut p => p.zoom_on_timeline(from, to, scale, focus)? }?
+        return said("Added zoom $id.")
+    }
+    if name == "delete_zoom" {
+        let id = need_id(a, "zoom")?
+        update(dir) { mut p => p.remove_zoom(id)? }?
+        return said("Deleted zoom $id.")
+    }
+    if name == "auto_zoom" {
+        let scale = opt_num(a, "scale")? ?? 1.8
+        let pointers = load_pointers(dir, load(dir)?)
+        let made: u64 = 0
+        update(dir) { mut p =>
+            for i in 0..std.num.min<u64>(p.takes.len(), pointers.len()) {
+                let id = p.takes[i].id.clone()
+                made += p.auto_zoom(id, pointers[i], scale)?
+            }
+        }?
+        return said("Placed $made zooms.")
+    }
+    if name == "set_style" {
+        update(dir) { mut p => restyle(mut p, a)? }?
+        return said("Style changed. ${std.json.encode<Style>(load(dir)?.style)}")
+    }
+    if name == "get_transcript" {
+        let words = load(dir)?.transcript()
+        if words.len() == 0 { return said("There is no transcript yet. Call transcribe first.") }
+        let out = ""
+        for w in words { out.push("[${round3(w.t0)}] ${w.text} ") }
+        return said(out)
+    }
+    if name == "transcribe" {
+        let _ = app_says(Ask { verb: "transcribe", dir: dir.clone() })?
+        let r = wait_for_app(45)?
+        return said(if r.busy { "Still transcribing. Call record_status to check, then get_transcript." } else { "The transcript has ${load(dir)?.transcript().len()} words. ${r.text}" })
+    }
+    if name == "cut_silence" {
+        let pause = opt_num(a, "max_pause")? ?? 0.6
+        let fillers = opt_flag(a, "fillers")? ?? true
+        let cut = update(dir) { mut p => p.tighten(pause, fillers)? }?
+        return after(dir, "Removed ${clock(cut)}.")?
+    }
+    if name == "export_video" {
+        let size = opt_num(a, "size")? ?? 1080.0
+        if !(size >= 240.0 && size <= 2160.0) { fail EditError { message: "size must be 720, 1080, 1440 or 2160." } }
+        let p = load(dir)?
+        let folder = "$dir/exports"
+        try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the exports folder: ${e.kind}" } }
+        let out = free_name(folder, p.name)
+        start_export(dir, p, size.to_u64(), 60, out)?
+        return watch_export(out)?
+    }
+    if name == "show_in_app" { return said(app_says(Ask { verb: "open", dir: dir.clone() })?.text) }
+    if name == "record_start" {
+        let ask = Ask { verb: "record", dir: dir.clone(), mic: opt_flag(a, "microphone")?, system: opt_flag(a, "mac_sound")?, at: opt_num(a, "at")? ?? -1.0 }
+        if opt_num(a, "display")? is .Some(_) { ask.display = need_id(a, "display")? }
+        if opt_num(a, "window")? is .Some(_) { ask.window = need_id(a, "window")? }
+        return said(app_says(ask)?.text)
+    }
+    fail EditError { message: "There is no tool \"$name\"." }
+}

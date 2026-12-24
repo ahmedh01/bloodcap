@@ -1,0 +1,137 @@
+/// Finds the "um"s the recogniser leaves out: a short hum between two words with quiet on both
+/// sides. An "um" it mishears as a real word is left alone, because it might be one.
+namespace studio
+
+/// Samples a second in the sound the recogniser's helper hands over.
+pub const SOUND_RATE: f64 = 8000.0
+priv const HOP: f64 = 0.01
+priv const WINDOW: u64 = 320
+/// How far below normal speech still counts as sound.
+priv const QUIET: f64 = 22.0
+
+@derive(Copy)
+priv struct Moment { level: f64, hum: bool }
+
+priv const SILENT: Moment = Moment { level: -99.0, hum: false }
+
+/// Loudness in dB around `t`, and whether the sound repeats itself the way a voice does.
+priv fn listen_at(s: Vec<f32>, t: f64, want_hum: bool) -> Moment {
+    let mid = (std.num.max<f64>(t, 0.0) * SOUND_RATE).to_u64()
+    if mid < WINDOW / 2 || mid + WINDOW / 2 > s.len() { return SILENT }
+    let from = mid - WINDOW / 2
+    let mean: f64 = 0.0
+    for i in 0..WINDOW { mean += s[from + i].to_f64() }
+    mean /= WINDOW.to_f64()
+    let x: Vec<f64> = []
+    let energy: f64 = 0.0
+    for i in 0..WINDOW {
+        let v = s[from + i].to_f64() - mean
+        energy += v * v
+        x.push(v)
+    }
+    let level = 10.0 * std.f64.log10(energy / WINDOW.to_f64() + 0.0000000001)
+    if !want_hum || level < -70.0 { return Moment { level, hum: false } }
+    let lag: u64 = 20 // 400 Hz down to 70 Hz
+    while lag < 115 {
+        let (both, a, b): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for i in 0..WINDOW - lag {
+            both += x[i] * x[i + lag]
+            a += x[i] * x[i]
+            b += x[i + lag] * x[i + lag]
+        }
+        if both > 0.6 * std.f64.sqrt(a * b) { return Moment { level, hum: true } }
+        lag += 2
+    }
+    Moment { level, hum: false }
+}
+
+/// How loud speech is in this take: two thirds of the way up its words.
+priv fn speech_level(words: Vec<Word>, s: Vec<f32>) -> f64 {
+    let all: Vec<f64> = []
+    for w in words { all.push(listen_at(s, (w.t0 + w.t1) * 0.5, false).level) }
+    if all.len() == 0 { return 0.0 }
+    // The level that a third of the words reach.
+    let best: f64 = -99.0
+    for x in all {
+        let above: u64 = 0
+        for y in all { if y >= x { above += 1 } }
+        if above * 3 >= all.len() && x > best { best = x }
+    }
+    best
+}
+
+/// The recogniser stretches a word over an "um" that follows it. Ends it at the first quiet moment.
+priv fn end_of(w: Word, s: Vec<f32>, floor: f64) -> f64 {
+    let longest = longest_said(w.text)
+    if w.t1 - w.t0 <= longest { return w.t1 }
+    let t = w.t0 + longest * 0.5
+    let still: u64 = 0
+    while t < w.t0 + longest {
+        if listen_at(s, t, false).level < floor { still += 1 } else { still = 0 }
+        if still >= 5 { return t - 0.04 }
+        t += HOP
+    }
+    w.t0 + longest
+}
+
+/// After a pause the recogniser may count an "um" as the start of the next word. Where that word
+/// really starts: at the sound after the hum, when the word is too long to be only itself.
+priv fn after_um(w: Word, s: Vec<f32>, floor: f64) -> f64 {
+    if w.t1 - w.t0 < longest_said(w.text) * 0.9 { return w.t0 }
+    let hums = ums_between(std.num.max<f64>(w.t0 - 0.1, 0.0), w.t1, s, floor)
+    if hums.len() == 0 || hums[0].0 > w.t0 + 0.15 { return w.t0 }
+    // Quiet at the end means the hum came second: "page, um", not "um, page".
+    if listen_at(s, w.t1 - 0.05, false).level <= floor { return w.t0 }
+    let t = hums[0].1 + 0.02
+    while t < w.t1 - 0.12 {
+        if listen_at(s, t, false).level > floor { return t }
+        t += HOP
+    }
+    w.t0
+}
+
+/// Tidies the recogniser's words and adds an "um" wherever one was said and left out.
+pub fn hear(raw: Vec<Word>, s: Vec<f32>) -> Vec<Word> {
+    if s.len() == 0 { return tidy_words(raw) }
+    let floor = speech_level(raw, s) - QUIET
+    let ended: Vec<Word> = []
+    let said: f64 = -99.0
+    for w in raw {
+        let start = if w.t0 - said > 0.25 { after_um(w, s, floor) } else { w.t0 }
+        let word = Word { t0: start, t1: w.t1, text: w.text.clone() }
+        ended.push(Word { t0: start, t1: end_of(word, s, floor), text: w.text.clone() })
+        said = w.t1
+    }
+    let words = tidy_words(ended)
+    let out: Vec<Word> = []
+    let prev: f64 = -99.0
+    for w in words {
+        let from = std.num.max<f64>(std.num.max<f64>(prev, w.t0 - 1.5), 0.0)
+        for u in ums_between(from, w.t0, s, floor) { out.push(Word { t0: u.0, t1: u.1, text: "um" }) }
+        out.push(w.clone())
+        prev = w.t1
+    }
+    out
+}
+
+priv fn ums_between(from: f64, to: f64, s: Vec<f32>, floor: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if to - from < 0.12 { return out }
+    let steps = ((to - from) / HOP).to_u64()
+    let (begun, frames, hums): (u64, u64, u64) = (0, 0, 0)
+    for k in 0..steps + 1 {
+        let m = listen_at(s, from + k.to_f64() * HOP, true)
+        if m.level > floor {
+            if frames == 0 { begun = k }
+            frames += 1
+            if m.hum { hums += 1 }
+            continue
+        }
+        // It started after some quiet and has just ended in quiet, so it is not part of a word.
+        if begun > 0 && frames >= 12 && frames <= 70 && hums * 10 >= frames * 6 {
+            out.push((from + begun.to_f64() * HOP, from + k.to_f64() * HOP))
+        }
+        frames = 0
+    }
+    out
+}

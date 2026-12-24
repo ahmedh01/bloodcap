@@ -1,0 +1,221 @@
+namespace studio
+
+priv fn close(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.0001 }
+
+priv fn a_take(id: str, secs: f64) -> Take {
+    Take { id: id.clone(), name: id.clone(), video: "screen.mov", duration: secs, width: 1600, height: 1000 }
+}
+
+priv fn two_takes() -> Project fails { EditError } {
+    let p = Project { name: "t" }
+    let _ = p.add_take(a_take("a", 10.0), .None)?
+    let _ = p.add_take(a_take("b", 4.0), .None)?
+    p
+}
+
+test "a second recording lands after the first" {
+    let p = two_takes()?
+    assert p.clips.len() == 2
+    assert close(p.duration(), 14.0)
+    assert close(p.clip_start(1), 10.0)
+}
+
+test "recording at the playhead splits the clip under it" {
+    let p = Project { name: "t" }
+    let _ = p.add_take(a_take("a", 10.0), .None)?
+    let _ = p.add_take(a_take("b", 4.0), .Some(6.0))?
+    assert p.clips.len() == 3
+    assert p.clips[0].take == "a" && p.clips[1].take == "b" && p.clips[2].take == "a"
+    assert close(p.clips[0].end, 6.0) && close(p.clips[2].start, 6.0)
+    assert close(p.duration(), 14.0)
+}
+
+test "split then trim keeps source time straight at any speed" {
+    let p = two_takes()?
+    p.set_speed(p.clips[0].id, 2.0)?
+    assert close(p.duration(), 9.0)
+    let right = p.split(2.0)?
+    assert close(p.clips[0].end, 4.0) && close(p.clips[1].start, 4.0)
+    p.trim(right, 5.0, 99.0)?
+    assert close(p.clips[1].end, 10.0)
+}
+
+test "cutting a range across clips closes the gap" {
+    let p = two_takes()?
+    p.cut_range(8.0, 11.0)?
+    assert close(p.duration(), 11.0)
+    assert close(p.clips[0].end, 8.0) && close(p.clips[1].start, 1.0)
+    p.cut_range(2.0, 3.0)?
+    assert p.clips.len() == 3 && close(p.duration(), 10.0)
+}
+
+test "bad edits fail and say why" {
+    let p = two_takes()?
+    assert (try p.split(0.0)).is_err()
+    assert (try p.set_speed(99, 2.0)).is_err()
+    assert (try p.trim(p.clips[0].id, 3.0, 3.01)).is_err()
+    let nan: f64 = 0.0 / 0.0
+    assert (try p.cut_range(nan, 3.0)).is_err()
+    assert close(p.duration(), 14.0)
+}
+
+test "random edits never break the timeline" (seed: u64, mut random: std.Tape) {
+    let p = two_takes()?
+    for _ in 0..random.pick(25) {
+        let t = random.pick(1500).to_f64() / 100.0
+        let id = random.pick(12)
+        match random.pick(6) {
+            0 => { let _ = try p.split(t) }
+            1 => { let _ = try p.cut_range(t, t + random.pick(300).to_f64() / 100.0) }
+            2 => { let _ = try p.move_clip(id, random.pick(8)) }
+            3 => { let _ = try p.set_speed(id, 0.25 + random.pick(30).to_f64() / 4.0) }
+            4 => { let _ = try p.trim(id, t, t + 2.0) }
+            _ => { let _ = try p.place("a", t, t + 1.5, .Some(t)) }
+        }
+        let seen: Set<u64> = []
+        for c in p.clips {
+            assert seen.insert(c.id)
+            assert c.start >= 0.0 && c.end - c.start > 0.09
+            assert c.end <= (if c.take == "a" { 10.001 } else { 4.001 })
+        }
+    }
+}
+
+test "tighten removes fillers and long pauses only" {
+    let p = Project { name: "t" }
+    let t = a_take("a", 10.0)
+    t.words = [
+        Word { t0: 0.5, t1: 0.9, text: "Hello" }, Word { t0: 1.2, t1: 1.5, text: "um," }, Word { t0: 1.9, t1: 2.3, text: "there" },
+        Word { t0: 2.4, t1: 2.8, text: "friend." }, Word { t0: 6.0, t1: 6.4, text: "Next" },
+    ]
+    let _ = p.add_take(move t, .None)?
+    let removed = p.tighten(0.7, true)?
+    assert removed > 3.5 && removed < 3.8
+    let said = p.transcript()
+    assert said.len() == 4 && said[1].text == "there" && said[3].text == "Next"
+}
+
+test "the spring settles without overshooting" {
+    let s = Spring { x: 1.0 }
+    for _ in 0..240 { s.step(2.0, 6.5, 1.0 / 60.0); assert s.x <= 2.0 }
+    assert close(s.x, 2.0)
+}
+
+test "clicks become one zoom per burst" {
+    let s: Vec<Sample> = []
+    for i in 0..1200u64 {
+        let t = i.to_f64() / 60.0
+        let down = (t > 2.0 && t < 2.1) || (t > 3.5 && t < 3.6) || (t > 12.0 && t < 12.1)
+        s.push(Sample { t, x: 0.2, y: 0.3, down })
+    }
+    let z = suggest_zooms(s, 20.0)
+    assert z.len() == 2
+    assert z[0].0 < 2.0 && z[0].1 > 3.6 && z[1].0 < 12.0
+}
+
+test "zooming brings the pointer toward the middle and never shows past the padding" {
+    let p = Project { name: "t" }
+    let t = a_take("a", 6.0)
+    t.zooms = [Zoom { id: 90, start: 1.0, end: 5.0, scale: 2.0 }]
+    let _ = p.add_take(move t, .None)?
+    let s: Vec<Sample> = []
+    for i in 0..720u64 { s.push(Sample { t: i.to_f64() / 120.0, x: 0.95, y: 0.05, down: false }) }
+    let m = motion_table(p, [move s])
+    assert m.len() == 361 * STRIDE
+    let row = 240 * STRIDE // 4 s
+    assert m[row + 8] > 1.95
+    let right = m[row].to_f64() + m[row + 2].to_f64()
+    assert right > 0.9 && right < 1.0 // the edge stops at the padding
+    assert m[8] == 1.0 // whole picture before the zoom
+}
+
+test "vertical fill covers the stage" {
+    let st = stage(1080.0, 1920.0, 0.05)
+    let r = frame_picture(1600.0, 1000.0, st, true, 1.0, 0.0, 0.5)
+    assert close(r.h, st.h) && r.w > st.w && close(r.x, st.x)
+}
+
+test "projects survive a save, and a stale copy cannot overwrite a newer one" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodcap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/p"
+        std.sys.Fs.make_dir_all(dir)?
+        write_project(dir, two_takes()?)?
+        let mine = load(dir)?
+        let id = update(dir) { mut p => p.split(3.0)? }?
+        assert id > 0
+        assert load(dir)?.clips.len() == 3
+        mine.name = "stale"
+        assert !save_if_current(dir, mut mine)?
+        let now = load(dir)?
+        now.name = "fresh"
+        assert save_if_current(dir, mut now)?
+        assert load(dir)?.name == "fresh"
+    }
+}
+
+test "folder names are safe" {
+    assert slug("../../etc/passwd") == "etc-passwd"
+    assert slug("My Demo: v2!") == "My-Demo-v2"
+    assert slug("///") == "untitled"
+}
+
+test "the click that stops a recording does not zoom" {
+    let s: Vec<Sample> = [Sample { t: 0.0, x: 0.5, y: 0.5, down: false }, Sample { t: 5.0, x: 0.5, y: 0.5, down: true }, Sample { t: 5.1, x: 0.5, y: 0.5, down: false }, Sample { t: 19.9, x: 0.6, y: 0.3, down: true }]
+    let z = suggest_zooms(s, 20.0)
+    assert z.len() == 1 && close(z[0].1, 6.8)
+}
+
+test "words from the recogniser come one at a time and end when they are said" {
+    let raw: Vec<Word> = [Word { t0: 1.0, t1: 1.9, text: "out till like" }, Word { t0: 2.0, t1: 4.4, text: "PM." }, Word { t0: 5.0, t1: 5.4, text: "Fine" }]
+    let w = tidy_words(raw)
+    assert w.len() == 5 && w[0].text == "out" && w[2].text == "like"
+    assert close(w[0].t0, 1.0) && close(w[2].t1, 1.9) && w[1].t0 > w[0].t0
+    assert w[3].t1 < 2.8 && close(w[4].t1, 5.4)
+}
+
+/// A voice-like buzz between each pair of times, near silence elsewhere.
+priv fn buzz(at: Vec<(f64, f64)>, seconds: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..(seconds * SOUND_RATE).to_u64() {
+        let t = i.to_f64() / SOUND_RATE
+        let v: f64 = 0.0
+        for a in at { if t >= a.0 && t < a.1 { v = 0.2 * std.f64.sin(t * 150.0 * 6.283185307) + 0.1 * std.f64.sin(t * 300.0 * 6.283185307) } }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+test "an um the recogniser left out is found and cut, and shown in no caption" {
+    // so [um] this | is      page, stretched over an um | now
+    let sound = buzz([(0.5, 0.8), (1.0, 1.3), (1.5, 1.9), (1.9, 2.2), (3.0, 3.4), (3.6, 3.9), (4.2, 4.6)], 5.0)
+    let raw: Vec<Word> = [Word { t0: 0.5, t1: 0.8, text: "so" }, Word { t0: 1.5, t1: 1.9, text: "this" }, Word { t0: 1.9, t1: 2.2, text: "is" }, Word { t0: 3.0, t1: 4.2, text: "page" }, Word { t0: 4.2, t1: 4.6, text: "now" }]
+    let w = hear(raw, sound)
+    let ums: Vec<Word> = []
+    for x in w { if x.text == "um" { ums.push(x.clone()) } }
+    assert w.len() == 7 && ums.len() == 2
+    assert ums[0].t0 > 0.9 && ums[0].t1 < 1.4 && ums[1].t0 > 3.5 && ums[1].t1 < 4.0
+    let p = two_takes()?
+    p.takes[0].words = w.clone()
+    assert p.tighten(9.0, true)? > 0.6
+    for x in p.transcript() { assert x.text != "um" }
+    let q = two_takes()?
+    q.takes[0].words = move w
+    for c in phrases(q.transcript(), 6, 36) { for x in c.words { assert x.text != "um" } }
+}
+
+test "word tails, clicks and pauses are not ums" {
+    // The first word rings on past its end; a 40 ms click; then plain silence.
+    let sound = buzz([(0.5, 1.0), (1.5, 1.54), (2.0, 2.4), (3.4, 3.8)], 5.0)
+    let raw: Vec<Word> = [Word { t0: 0.5, t1: 0.8, text: "so" }, Word { t0: 2.0, t1: 2.4, text: "this" }, Word { t0: 3.4, t1: 3.8, text: "is" }]
+    assert hear(raw, sound).len() == 3
+}
+
+test "an um counted as the start of a word is split off" {
+    let sound = buzz([(0.5, 0.8), (2.0, 2.3), (2.45, 2.8)], 4.0)
+    let raw: Vec<Word> = [Word { t0: 0.5, t1: 0.8, text: "so" }, Word { t0: 2.02, t1: 2.8, text: "then" }]
+    let w = hear(raw, sound)
+    assert w.len() == 3 && w[1].text == "um" && w[1].t1 < 2.4
+    assert w[2].text == "then" && w[2].t0 > 2.38 && w[2].t0 < 2.5 && close(w[2].t1, 2.8)
+}

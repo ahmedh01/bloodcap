@@ -1,0 +1,676 @@
+// One compositor for preview, stills and export. All motion arrives precomputed from Blood as a
+// float table (BS_STRIDE floats per 1/60 s frame), so this file only draws.
+#include <unistd.h>
+#import "common.h"
+#import <CoreText/CoreText.h>
+#import <Metal/Metal.h>
+#import <Speech/Speech.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+enum { F_X, F_Y, F_W, F_H, F_CX, F_CY, F_CALPHA, F_CLICK, F_ZOOM, F_CLIP, BS_STRIDE };
+#define TABLE_FPS 60.0
+
+static CGColorSpaceRef SRGB(void) { static CGColorSpaceRef c; static dispatch_once_t o; dispatch_once(&o, ^{ c = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); }); return c; }
+
+static CIColor *Hex(NSString *h, CGFloat a) {
+  unsigned v = 0; [[NSScanner scannerWithString:h ?: @"000000"] scanHexInt:&v];
+  return [CIColor colorWithRed:((v >> 16) & 255) / 255.0 green:((v >> 8) & 255) / 255.0 blue:(v & 255) / 255.0 alpha:a colorSpace:SRGB()];
+}
+
+// ---- plan ----
+
+@interface BSPlan : NSObject {
+@public
+  NSDictionary *json;
+  NSArray *clips, *captions;
+  NSData *table;
+  size_t frames;
+  CGSize size;
+  CMPersistentTrackID screenTrack, camTrack;
+  CIImage *background, *arrow, *ripple;
+  NSCache *text;
+}
+@end
+@implementation BSPlan
+- (const float *)at:(double)t {
+  if (!frames) return NULL;
+  size_t i = (size_t)MAX(0, t * TABLE_FPS + 0.5);
+  return (const float *)table.bytes + MIN(i, frames - 1) * BS_STRIDE;
+}
+@end
+
+static CIImage *Draw(CGSize s, void (^body)(CGContextRef)) {
+  CGContextRef g = CGBitmapContextCreate(NULL, (size_t)ceil(s.width), (size_t)ceil(s.height), 8, 0, SRGB(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  body(g);
+  CGImageRef i = CGBitmapContextCreateImage(g);
+  CIImage *c = [CIImage imageWithCGImage:i];
+  CGImageRelease(i); CGContextRelease(g);
+  return c;
+}
+
+static CGColorRef CG(NSString *hex, CGFloat a) CF_RETURNS_RETAINED {
+  unsigned v = 0; [[NSScanner scannerWithString:hex ?: @"000000"] scanHexInt:&v];
+  return CGColorCreateSRGB(((v >> 16) & 255) / 255.0, ((v >> 8) & 255) / 255.0, (v & 255) / 255.0, a);
+}
+
+static CIImage *Background(NSArray *c, CGSize s) {
+  return Draw(s, ^(CGContextRef g) {
+    void (^grad)(NSString *, CGFloat, NSString *, CGFloat, BOOL, CGPoint, CGFloat) = ^(NSString *h0, CGFloat a0, NSString *h1, CGFloat a1, BOOL radial, CGPoint p, CGFloat r) {
+      CGColorRef k0 = CG(h0, a0), k1 = CG(h1, a1);
+      CGGradientRef gr = CGGradientCreateWithColors(SRGB(), (__bridge CFArrayRef)@[(__bridge id)k0, (__bridge id)k1], NULL);
+      if (radial) CGContextDrawRadialGradient(g, gr, p, 0, p, r, 0);
+      else CGContextDrawLinearGradient(g, gr, CGPointMake(0, s.height), CGPointMake(s.width, 0), 3);
+      CGGradientRelease(gr); CGColorRelease(k0); CGColorRelease(k1);
+    };
+    CGFloat m = MAX(s.width, s.height);
+    grad(c[0], 1, c[1], 1, NO, CGPointZero, 0);
+    if (c.count > 2) {
+      grad(c[2], 0.85, c[2], 0, YES, CGPointMake(s.width * 0.86, s.height * 0.92), m * 0.55);
+      grad(c[2], 0.45, c[2], 0, YES, CGPointMake(s.width * 0.08, s.height * 0.05), m * 0.42);
+    }
+  });
+}
+
+// The classic arrow, tip at the image's top left, 24 units tall, drawn at 256 px for crisp zooms.
+static CIImage *Arrow(void) {
+  return Draw(CGSizeMake(256, 320), ^(CGContextRef g) {
+    CGContextTranslateCTM(g, 0, 320); CGContextScaleCTM(g, 12.5, -12.5); CGContextTranslateCTM(g, 1.5, 1.5);
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPoint pts[] = {{0, 0}, {0, 16.6}, {3.9, 13.0}, {6.6, 19.3}, {9.5, 18.0}, {6.8, 11.9}, {12.1, 11.9}};
+    CGPathAddLines(p, NULL, pts, 7); CGPathCloseSubpath(p);
+    CGContextSetShadowWithColor(g, CGSizeMake(0, -10), 14, (__bridge CGColorRef)(id)[NSColor colorWithWhite:0 alpha:0.45].CGColor);
+    CGContextSetLineJoin(g, kCGLineJoinRound); CGContextSetLineWidth(g, 2.2);
+    CGContextSetRGBStrokeColor(g, 1, 1, 1, 1); CGContextAddPath(g, p); CGContextStrokePath(g);
+    CGContextSetShadowWithColor(g, CGSizeZero, 0, NULL);
+    CGContextSetRGBFillColor(g, 0.04, 0.03, 0.04, 1); CGContextAddPath(g, p); CGContextFillPath(g);
+    CGPathRelease(p);
+  });
+}
+
+static CIImage *Ripple(NSString *hex) {
+  return Draw(CGSizeMake(256, 256), ^(CGContextRef g) {
+    CGColorRef k = CG(hex, 1), f = CG(hex, 0.28);
+    CGContextSetFillColorWithColor(g, f); CGContextFillEllipseInRect(g, CGRectMake(8, 8, 240, 240));
+    CGContextSetStrokeColorWithColor(g, k); CGContextSetLineWidth(g, 12); CGContextStrokeEllipseInRect(g, CGRectMake(10, 10, 236, 236));
+    CGColorRelease(k); CGColorRelease(f);
+  });
+}
+
+static CIImage *Rounded(CGRect r, CGFloat radius, CIColor *c) {
+  CIFilter *f = [CIFilter filterWithName:@"CIRoundedRectangleGenerator"];
+  [f setValue:[CIVector vectorWithCGRect:r] forKey:@"inputExtent"];
+  [f setValue:@(MAX(0, MIN(radius, MIN(r.size.width, r.size.height) / 2))) forKey:@"inputRadius"];
+  [f setValue:c forKey:@"inputColor"];
+  return f.outputImage;
+}
+
+static CIImage *Masked(CIImage *img, CIImage *mask) {
+  CIFilter *f = [CIFilter filterWithName:@"CISourceInCompositing"];
+  [f setValue:img forKey:kCIInputImageKey]; [f setValue:mask forKey:kCIInputBackgroundImageKey];
+  return f.outputImage;
+}
+
+static CIImage *Faded(CIImage *img, CGFloat a) {
+  if (a >= 0.999) return img;
+  return [img imageByApplyingFilter:@"CIColorMatrix" withInputParameters:@{@"inputAVector": [CIVector vectorWithX:0 Y:0 Z:0 W:a],
+    @"inputRVector": [CIVector vectorWithX:a Y:0 Z:0 W:0], @"inputGVector": [CIVector vectorWithX:0 Y:a Z:0 W:0], @"inputBVector": [CIVector vectorWithX:0 Y:0 Z:a W:0]}];
+}
+
+static CIImage *FitInto(CIImage *img, CGRect to) {
+  CGRect e = img.extent;
+  CGAffineTransform m = CGAffineTransformMakeTranslation(to.origin.x, to.origin.y);
+  m = CGAffineTransformScale(m, to.size.width / e.size.width, to.size.height / e.size.height);
+  m = CGAffineTransformTranslate(m, -e.origin.x, -e.origin.y);
+  return [img imageByApplyingTransform:m highQualityDownsample:YES];
+}
+
+static CIImage *Caption(BSPlan *p, NSDictionary *cap, NSInteger active) {
+  NSString *key = [NSString stringWithFormat:@"%p/%ld", cap, (long)active];
+  CIImage *hit = [p->text objectForKey:key];
+  if (hit) return hit;
+  CGFloat unit = MIN(p->size.width, p->size.height), pt = unit * [p->json[@"captionSize"] doubleValue];
+  NSFont *font = [NSFont systemFontOfSize:pt weight:NSFontWeightHeavy];
+  NSFontDescriptor *round = [font.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded];
+  font = [NSFont fontWithDescriptor:round size:pt] ?: font;
+  NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new]; ps.alignment = NSTextAlignmentCenter;
+  NSMutableAttributedString *s = [NSMutableAttributedString new];
+  NSArray *words = cap[@"words"];
+  unsigned hot = 0; [[NSScanner scannerWithString:p->json[@"accent"] ?: @"ff3b4e"] scanHexInt:&hot];
+  NSColor *accent = [NSColor colorWithSRGBRed:((hot >> 16) & 255) / 255.0 green:((hot >> 8) & 255) / 255.0 blue:(hot & 255) / 255.0 alpha:1];
+  for (NSUInteger i = 0; i < words.count; i++) {
+    NSString *w = [words[i][@"text"] stringByAppendingString:i + 1 < words.count ? @" " : @""];
+    [s appendAttributedString:[[NSAttributedString alloc] initWithString:w attributes:@{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps,
+      NSForegroundColorAttributeName: (NSInteger)i == active ? accent : NSColor.whiteColor}]];
+  }
+  CGFloat maxW = p->size.width * 0.82, padX = pt * 0.6, padY = pt * 0.34;
+  CGRect b = [s boundingRectWithSize:NSMakeSize(maxW, 1e5) options:NSStringDrawingUsesLineFragmentOrigin];
+  CGSize box = CGSizeMake(ceil(b.size.width + padX * 2), ceil(b.size.height + padY * 2));
+  CIImage *img = Draw(box, ^(CGContextRef g) {
+    NSGraphicsContext *old = NSGraphicsContext.currentContext;
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:g flipped:NO];
+    [[NSColor colorWithSRGBRed:0.05 green:0.02 blue:0.025 alpha:0.78] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, box.width, box.height) xRadius:pt * 0.42 yRadius:pt * 0.42] fill];
+    [s drawWithRect:NSMakeRect(padX, padY, ceil(b.size.width), b.size.height) options:NSStringDrawingUsesLineFragmentOrigin];
+    NSGraphicsContext.currentContext = old;
+  });
+  [p->text setObject:img forKey:key];
+  return img;
+}
+
+static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBufferRef cam) {
+  CGSize S = p->size;
+  CGFloat unit = MIN(S.width, S.height);
+  CGRect canvas = CGRectMake(0, 0, S.width, S.height);
+  CIImage *out = p->background;
+  const float *f = [p at:t];
+  if (!f || !p->clips.count) return out;
+  NSDictionary *clip = p->clips[MIN((NSUInteger)MAX(0, f[F_CLIP]), p->clips.count - 1)];
+  CGRect (^flip)(CGFloat, CGFloat, CGFloat, CGFloat) = ^(CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
+    return CGRectMake(x * S.width, S.height - (y + h) * S.height, w * S.width, h * S.height);
+  };
+  CGRect card = flip(f[F_X], f[F_Y], f[F_W], f[F_H]);
+  CGFloat zoom = f[F_ZOOM], radius = [p->json[@"radius"] doubleValue] * unit * zoom;
+  CGRect visible = card;
+  NSArray *cl = clip[@"clip"]; // "fill" framing: the picture is larger than its window
+  if (cl.count == 4) { visible = flip([cl[0] doubleValue], [cl[1] doubleValue], [cl[2] doubleValue], [cl[3] doubleValue]); radius = [p->json[@"radius"] doubleValue] * unit; }
+  if (screen) {
+    CGFloat shadow = [p->json[@"shadow"] doubleValue];
+    if (shadow > 0.01) {
+      CGFloat blur = unit * 0.035;
+      CIImage *sh = Rounded(CGRectOffset(visible, 0, -unit * 0.014), radius, [CIColor colorWithRed:0 green:0 blue:0 alpha:shadow * 0.75]);
+      sh = [[sh imageByApplyingGaussianBlurWithSigma:blur] imageByCroppingToRect:canvas];
+      out = [sh imageByCompositingOverImage:out];
+    }
+    CIImage *img = [FitInto([CIImage imageWithCVPixelBuffer:screen], card) imageByCroppingToRect:CGRectIntersection(visible, canvas)];
+    if (radius > 0.5) img = Masked(img, Rounded(visible, radius, CIColor.whiteColor));
+    out = [img imageByCompositingOverImage:out];
+  }
+  if (f[F_CALPHA] > 0.01) {
+    CGFloat px = f[F_CX] * S.width, py = S.height - f[F_CY] * S.height;
+    CGFloat h = unit * 0.045 * [p->json[@"cursor"] doubleValue] * sqrt(zoom); // grows gently as the shot tightens
+    if (f[F_CLICK] > 0.01) {
+      CGFloat r = h * (0.5 + 1.1 * (1 - f[F_CLICK]));
+      CIImage *rp = FitInto(p->ripple, CGRectMake(px - r, py - r, r * 2, r * 2));
+      out = [Faded(rp, f[F_CLICK] * f[F_CALPHA]) imageByCompositingOverImage:out];
+    }
+    CGFloat press = 1 - 0.14 * f[F_CLICK], s = h * press;
+    CIImage *ar = FitInto(p->arrow, CGRectMake(px - s * 0.075, py - s * 1.25 + s * 0.075, s, s * 1.25));
+    out = [Faded(ar, f[F_CALPHA]) imageByCompositingOverImage:out];
+  }
+  NSDictionary *cj = p->json[@"camera"];
+  if (cam && [cj[@"show"] boolValue] && [clip[@"camera"] length]) {
+    CIImage *ci = [CIImage imageWithCVPixelBuffer:cam];
+    CGFloat side = unit * [cj[@"size"] doubleValue], m = unit * 0.045;
+    NSInteger corner = [cj[@"corner"] integerValue]; // 0 bottom right, 1 bottom left, 2 top right, 3 top left
+    CGRect r = CGRectMake(corner % 2 ? m : S.width - m - side, corner >= 2 ? S.height - m - side : m, side, side);
+    CGRect e = ci.extent; CGFloat q = MIN(e.size.width, e.size.height);
+    ci = [ci imageByCroppingToRect:CGRectMake((e.size.width - q) / 2, (e.size.height - q) / 2, q, q)];
+    ci = [ci imageByApplyingTransform:CGAffineTransformMake(-1, 0, 0, 1, e.size.width, 0)]; // mirrored, as people expect to see themselves
+    CGFloat rad = [cj[@"round"] boolValue] ? side / 2 : side * 0.2, bw = MAX(1, side * 0.018);
+    CIImage *sh = [Rounded(CGRectOffset(r, 0, -unit * 0.008), rad, [CIColor colorWithRed:0 green:0 blue:0 alpha:0.5]) imageByApplyingGaussianBlurWithSigma:unit * 0.016];
+    out = [[sh imageByCroppingToRect:canvas] imageByCompositingOverImage:out];
+    out = [Rounded(CGRectInset(r, -bw, -bw), rad + bw, [CIColor colorWithRed:1 green:1 blue:1 alpha:0.9]) imageByCompositingOverImage:out];
+    out = [Masked(FitInto(ci, r), Rounded(r, rad, CIColor.whiteColor)) imageByCompositingOverImage:out];
+  }
+  for (NSDictionary *cap in p->captions) {
+    if (t < [cap[@"t0"] doubleValue] || t >= [cap[@"t1"] doubleValue]) continue;
+    NSInteger active = -1; NSArray *w = cap[@"words"];
+    for (NSUInteger i = 0; i < w.count; i++) if (t >= [w[i][@"t0"] doubleValue]) active = (NSInteger)i;
+    CIImage *ci = Caption(p, cap, active);
+    CGFloat y = S.height * (S.height > S.width ? 0.17 : 0.06);
+    out = [[ci imageByApplyingTransform:CGAffineTransformMakeTranslation(round((S.width - ci.extent.size.width) / 2), round(y))] imageByCompositingOverImage:out];
+    break;
+  }
+  return [out imageByCroppingToRect:canvas];
+}
+
+// ---- AVFoundation compositor ----
+
+@interface BSInstruction : NSObject <AVVideoCompositionInstruction> { @public BSPlan *plan; }
+@property (nonatomic) CMTimeRange timeRange;
+@property (nonatomic) BOOL enablePostProcessing, containsTweening;
+@property (nonatomic, nullable) NSArray<NSValue *> *requiredSourceTrackIDs;
+@property (nonatomic) CMPersistentTrackID passthroughTrackID;
+@end
+@implementation BSInstruction @end
+
+@interface BSCompositor : NSObject <AVVideoCompositing> @end
+@implementation BSCompositor { dispatch_queue_t _q; }
+static CIContext *Gpu(void) {
+  static CIContext *c; static dispatch_once_t o;
+  dispatch_once(&o, ^{ c = [CIContext contextWithMTLDevice:MTLCreateSystemDefaultDevice() options:@{kCIContextWorkingColorSpace: (__bridge id)SRGB(), kCIContextCacheIntermediates: @NO}]; });
+  return c;
+}
+- (instancetype)init { if ((self = [super init])) _q = dispatch_queue_create("studio.compositor", DISPATCH_QUEUE_SERIAL); return self; }
+- (NSDictionary *)sourcePixelBufferAttributes { return @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferMetalCompatibilityKey: @YES}; }
+- (NSDictionary *)requiredPixelBufferAttributesForRenderContext { return @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{}}; }
+- (void)renderContextChanged:(AVVideoCompositionRenderContext *)c {}
+- (void)startVideoCompositionRequest:(AVAsynchronousVideoCompositionRequest *)req {
+  dispatch_async(_q, ^{ @autoreleasepool {
+    BSPlan *p = ((BSInstruction *)req.videoCompositionInstruction)->plan;
+    CVPixelBufferRef dst = [req.renderContext newPixelBuffer];
+    if (!dst) { [req finishWithError:[NSError errorWithDomain:@"studio" code:1 userInfo:nil]]; return; }
+    CVPixelBufferRef scr = [req sourceFrameByTrackID:p->screenTrack], cam = p->camTrack ? [req sourceFrameByTrackID:p->camTrack] : NULL;
+    CIImage *img = Compose(p, CMTimeGetSeconds(req.compositionTime), scr, cam);
+    [Gpu() render:img toCVPixelBuffer:dst bounds:CGRectMake(0, 0, p->size.width, p->size.height) colorSpace:SRGB()];
+    [req finishWithComposedVideoFrame:dst];
+    CVPixelBufferRelease(dst);
+  } });
+}
+@end
+
+// ---- building ----
+
+static CMTime T(double s) { return CMTimeMakeWithSeconds(s, 60000); }
+
+static BSPlan *MakePlan(const uint8_t *json, size_t n, const float *fr, size_t count, uint32_t maxSide) {
+  NSDictionary *j = BSJson(json, n);
+  if (![j isKindOfClass:NSDictionary.class]) return nil;
+  BSPlan *p = [BSPlan new];
+  p->json = j; p->clips = j[@"clips"] ?: @[]; p->captions = j[@"captions"] ?: @[];
+  p->table = [NSData dataWithBytes:fr length:count * sizeof(float)];
+  p->frames = count / BS_STRIDE;
+  CGFloat w = [j[@"w"] doubleValue], h = [j[@"h"] doubleValue];
+  if (w < 16 || h < 16) return nil;
+  CGFloat k = maxSide && MAX(w, h) > maxSide ? maxSide / MAX(w, h) : 1;
+  p->size = CGSizeMake(round(w * k / 2) * 2, round(h * k / 2) * 2);
+  p->background = Background(j[@"background"], p->size);
+  p->arrow = Arrow(); p->ripple = Ripple(j[@"accent"]);
+  p->text = [NSCache new];
+  return p;
+}
+
+// Lays every clip end to end. Audio track i of each take lands on composition audio track i.
+static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, NSString **err) {
+  AVMutableComposition *c = [AVMutableComposition composition];
+  AVMutableCompositionTrack *scr = [c addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:1], *cam = nil;
+  NSMutableArray<AVMutableCompositionTrack *> *aud = [NSMutableArray new];
+  NSMutableArray<AVMutableAudioMixInputParameters *> *params = [NSMutableArray new];
+  NSMutableDictionary<NSString *, AVURLAsset *> *assets = [NSMutableDictionary new];
+  AVURLAsset *(^open)(NSString *) = ^(NSString *path) {
+    AVURLAsset *a = assets[path];
+    if (!a) assets[path] = a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+    return a;
+  };
+  CMTime at = kCMTimeZero;
+  for (NSDictionary *cl in p->clips) {
+    double in = [cl[@"start"] doubleValue], len = [cl[@"len"] doubleValue], speed = MAX(0.1, [cl[@"speed"] doubleValue]), vol = [cl[@"volume"] doubleValue];
+    CMTimeRange src = CMTimeRangeMake(T(in), T(len));
+    CMTime outLen = T(len / speed);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    AVURLAsset *a = open(cl[@"video"]);
+    AVAssetTrack *v = [a tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    if (!v) { *err = [NSString stringWithFormat:@"No video in %@", [cl[@"video"] lastPathComponent]]; return nil; }
+    void (^put)(AVMutableCompositionTrack *, AVAssetTrack *) = ^(AVMutableCompositionTrack *dst, AVAssetTrack *from) {
+      // A track can be a hair shorter than its movie, so take what exists and pad the rest.
+      CMTime have = CMTimeRangeGetEnd(dst.timeRange);
+      if (!dst.segments.count) have = kCMTimeZero;
+      if (CMTimeCompare(have, at) < 0) [dst insertEmptyTimeRange:CMTimeRangeFromTimeToTime(have, at)];
+      CMTimeRange r = CMTimeRangeGetIntersection(src, from.timeRange);
+      if (CMTIMERANGE_IS_EMPTY(r) || CMTIMERANGE_IS_INVALID(r)) return;
+      [dst insertTimeRange:r ofTrack:from atTime:at error:nil];
+      if (fabs(speed - 1) > 0.001) [dst scaleTimeRange:CMTimeRangeMake(at, r.duration) toDuration:T(CMTimeGetSeconds(r.duration) / speed)];
+    };
+    put(scr, v);
+    NSString *camPath = cl[@"camera"];
+    if (camPath.length) {
+      AVAssetTrack *cv = [open(camPath) tracksWithMediaType:AVMediaTypeVideo].firstObject;
+      if (cv) { if (!cam) cam = [c addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:2]; put(cam, cv); }
+    }
+    NSUInteger i = 0;
+    for (AVAssetTrack *at2 in [a tracksWithMediaType:AVMediaTypeAudio]) {
+      if (i == aud.count) {
+        [aud addObject:[c addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:(CMPersistentTrackID)(10 + i)]];
+        [params addObject:[AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:aud[i]]];
+      }
+      put(aud[i], at2);
+      [params[i] setVolume:(float)vol atTime:at];
+      i++;
+    }
+#pragma clang diagnostic pop
+    at = CMTimeAdd(at, outLen);
+    for (AVMutableCompositionTrack *t in c.tracks) { // keep every track on the shared clock
+      CMTime have = t.segments.count ? CMTimeRangeGetEnd(t.timeRange) : kCMTimeZero;
+      if (t == scr && CMTimeCompare(have, at) < 0) [t insertEmptyTimeRange:CMTimeRangeFromTimeToTime(have, at)];
+      if (CMTimeCompare(have, at) > 0) [t removeTimeRange:CMTimeRangeFromTimeToTime(at, have)];
+    }
+  }
+  p->screenTrack = 1; p->camTrack = cam ? 2 : 0;
+  AVMutableAudioMix *mix = [AVMutableAudioMix audioMix]; mix.inputParameters = params; *mixOut = mix;
+  return c;
+}
+
+static AVVideoComposition *BuildVideo(BSPlan *p, AVComposition *c, int fps) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  AVMutableVideoComposition *v = [AVMutableVideoComposition videoComposition];
+  v.customVideoCompositorClass = BSCompositor.class;
+  v.renderSize = p->size; v.frameDuration = CMTimeMake(1, fps);
+  v.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2; v.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2; v.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2;
+  BSInstruction *i = [BSInstruction new];
+  i->plan = p; i.timeRange = CMTimeRangeMake(kCMTimeZero, c.duration); i.containsTweening = YES; i.passthroughTrackID = kCMPersistentTrackID_Invalid;
+  i.requiredSourceTrackIDs = p->camTrack ? @[@(p->screenTrack), @(p->camTrack)] : @[@(p->screenTrack)];
+  v.instructions = @[i];
+  return v;
+#pragma clang diagnostic pop
+}
+
+// ---- preview ----
+
+static AVPlayer *g_player;
+static AVPlayerItemVideoOutput *g_output;
+static AVComposition *g_media;
+static NSString *g_mediaKey;
+static CVPixelBufferRef g_shown;
+static CMPersistentTrackID g_cam;
+
+int32_t bs_preview_load(const uint8_t *json, size_t n, const float *fr, size_t count, uint32_t maxSide) {
+  @autoreleasepool {
+    BSPlan *p = MakePlan(json, n, fr, count, maxSide);
+    if (!p) return -1;
+    if (!g_player) { g_player = [AVPlayer new]; g_player.actionAtItemEnd = AVPlayerActionAtItemEndPause; }
+    if (!p->clips.count) { [g_player replaceCurrentItemWithPlayerItem:nil]; g_media = nil; g_mediaKey = nil; return 0; }
+    NSString *key = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:p->clips options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding];
+    if (g_media && [key isEqualToString:g_mediaKey] && g_player.currentItem) { // only the look changed: keep playing
+      p->screenTrack = 1; p->camTrack = g_cam;
+      g_player.currentItem.videoComposition = BuildVideo(p, g_media, 60);
+      return 0;
+    }
+    AVMutableAudioMix *mix = nil; NSString *err = nil;
+    AVMutableComposition *c = BuildMedia(p, &mix, &err);
+    if (!c) return -2;
+    CMTime was = g_player.currentItem ? g_player.currentTime : kCMTimeZero;
+    BOOL playing = g_player.rate > 0;
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:c];
+    item.videoComposition = BuildVideo(p, c, 60); item.audioMix = mix;
+    item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
+    g_output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{}}];
+    [item addOutput:g_output];
+    [g_player replaceCurrentItemWithPlayerItem:item];
+    [g_player seekToTime:CMTimeMinimum(was, c.duration) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    if (playing) [g_player play];
+    g_media = c; g_mediaKey = key; g_cam = p->camTrack;
+    return 0;
+  }
+}
+void bs_preview_play(void) {
+  if (!g_player.currentItem) return;
+  if (CMTimeCompare(CMTimeAdd(g_player.currentTime, CMTimeMake(1, 20)), g_player.currentItem.duration) >= 0) [g_player seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+  [g_player play];
+}
+void bs_preview_pause(void) { [g_player pause]; }
+// Scrubbing asks for many seeks; run one at a time and jump to the newest.
+static BOOL g_seeking; static double g_want = -1;
+static void SeekNext(void) {
+  if (g_seeking || g_want < 0 || !g_player.currentItem) return;
+  double t = g_want; g_want = -1; g_seeking = YES;
+  [g_player seekToTime:T(t) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL ok) {
+    dispatch_async(dispatch_get_main_queue(), ^{ g_seeking = NO; SeekNext(); });
+  }];
+}
+// Lands on a whole frame. Between two frames the motion row could belong to the clip before the cut.
+void bs_preview_seek(double t) {
+  double len = g_player.currentItem ? CMTimeGetSeconds(g_player.currentItem.duration) : 0;
+  double f = ceil(MAX(0, t) * 60 - 1e-6);
+  if (isfinite(len) && len > 0) f = MIN(f, MAX(0, floor(len * 60) - 1));
+  g_want = f / 60; SeekNext();
+}
+double bs_preview_time(void) {
+  if (g_want >= 0) return g_want;
+  double t = g_player.currentItem ? CMTimeGetSeconds(g_player.currentTime) : 0;
+  return isfinite(t) ? MAX(0, t) : 0;
+}
+uint32_t bs_preview_playing(void) { return g_player.rate > 0 ? 1 : 0; }
+uint64_t bs_preview_frame(void) {
+  if (!g_output || !g_player.currentItem) return 0;
+  CMTime t = [g_output itemTimeForHostTime:CACurrentMediaTime()];
+  if (![g_output hasNewPixelBufferForItemTime:t]) return 0;
+  CVPixelBufferRef px = [g_output copyPixelBufferForItemTime:t itemTimeForDisplay:NULL];
+  if (!px) return 0;
+  if (g_shown) CVPixelBufferRelease(g_shown);
+  g_shown = px;
+  return (uint64_t)(uintptr_t)px;
+}
+
+// ---- export and stills ----
+
+static AVAssetExportSession *g_export;
+static NSString *g_exportErr = @"";
+static _Atomic int g_exportState = 0; // 0 idle, 1 running, 2 done, 3 failed
+
+int32_t bs_export_start(const uint8_t *json, size_t n, const float *fr, size_t count, const uint8_t *out, size_t outN) {
+  @autoreleasepool {
+    if (g_exportState == 1) return -3;
+    BSPlan *p = MakePlan(json, n, fr, count, 0);
+    if (!p || !p->clips.count) return -1;
+    AVMutableAudioMix *mix = nil; NSString *err = nil;
+    AVMutableComposition *c = BuildMedia(p, &mix, &err);
+    if (!c) { g_exportErr = err; return -2; }
+    NSURL *url = [NSURL fileURLWithPath:BSStr(out, outN)];
+    [NSFileManager.defaultManager createDirectoryAtURL:url.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+    AVAssetExportSession *x = [AVAssetExportSession exportSessionWithAsset:c presetName:AVAssetExportPresetHighestQuality];
+    int fps = [p->json[@"fps"] intValue] ?: 60;
+    x.videoComposition = BuildVideo(p, c, fps); x.audioMix = mix; x.shouldOptimizeForNetworkUse = YES;
+    x.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
+    g_export = x; g_exportErr = @""; g_exportState = 1;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    x.outputURL = url; x.outputFileType = AVFileTypeMPEG4;
+    [x exportAsynchronouslyWithCompletionHandler:^{
+      if (x.status == AVAssetExportSessionStatusCompleted) g_exportState = 2;
+      else { g_exportErr = x.status == AVAssetExportSessionStatusCancelled ? @"Export cancelled" : x.error.localizedDescription ?: @"Export failed"; g_exportState = 3; }
+    }];
+#pragma clang diagnostic pop
+    return 0;
+  }
+}
+double bs_export_progress(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  switch (g_exportState) { case 1: return MIN(0.999, g_export.progress); case 2: return 2; case 3: return -1; default: return -2; }
+#pragma clang diagnostic pop
+}
+size_t bs_export_error(uint8_t *out, size_t cap) { return BSOut(g_exportErr ?: @"", out, cap); }
+void bs_export_cancel(void) { [g_export cancelExport]; }
+
+int32_t bs_still(const uint8_t *json, size_t n, const float *fr, size_t count, double t, uint32_t maxSide, const uint8_t *out, size_t outN) {
+  @autoreleasepool {
+    BSPlan *p = MakePlan(json, n, fr, count, maxSide);
+    if (!p || !p->clips.count) return -1;
+    AVMutableAudioMix *mix = nil; NSString *err = nil;
+    AVMutableComposition *c = BuildMedia(p, &mix, &err);
+    if (!c) return -2;
+    AVAssetImageGenerator *g = [AVAssetImageGenerator assetImageGeneratorWithAsset:c];
+    g.videoComposition = BuildVideo(p, c, 60);
+    g.requestedTimeToleranceBefore = g.requestedTimeToleranceAfter = kCMTimeZero;
+    __block int32_t rc = -3;
+    NSString *path = BSStr(out, outN);
+    dispatch_semaphore_t s = dispatch_semaphore_create(0);
+    CMTime at = CMTimeMinimum(T(MAX(0, t)), CMTimeSubtract(c.duration, CMTimeMake(1, 60)));
+    [g generateCGImageAsynchronouslyForTime:at completionHandler:^(CGImageRef img, CMTime actual, NSError *e) {
+      if (img) {
+        NSData *png = [[[NSBitmapImageRep alloc] initWithCGImage:img] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        if ([png writeToFile:path atomically:YES]) rc = 0;
+      } else NSLog(@"still: %@", e);
+      dispatch_semaphore_signal(s);
+    }];
+    dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
+    return rc;
+  }
+}
+
+size_t bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap) {
+  @autoreleasepool {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:BSStr(path, n)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+    AVAssetTrack *v = [a tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    if (!v) return 0;
+    CGSize s = CGSizeApplyAffineTransform(v.naturalSize, v.preferredTransform);
+    return BSOutJson(@{@"duration": @(CMTimeGetSeconds(v.timeRange.duration)), @"width": @((int)fabs(s.width)), @"height": @((int)fabs(s.height)),
+                       @"audio_tracks": @([a tracksWithMediaType:AVMediaTypeAudio].count)}, out, cap);
+#pragma clang diagnostic pop
+  }
+}
+
+// ---- speech to text, on this Mac only ----
+
+static NSObject *g_sttLock; static NSDictionary *g_sttResult; static BOOL g_sttBusy; static SFSpeechRecognitionTask *g_sttTask;
+static void SttDone(NSDictionary *d) { @synchronized(g_sttLock) { if (!g_sttResult) g_sttResult = d; } }
+
+static NSMutableData *g_sttSound; // written before SttRun starts, read after it is done
+
+/// The same file the recogniser hears, so times agree.
+static void SttKeepSound(NSURL *audio) {
+  NSMutableData *d = [NSMutableData new];
+  AVAudioFile *f = [[AVAudioFile alloc] initForReading:audio error:nil];
+  AVAudioFormat *to = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:8000 channels:1 interleaved:NO];
+  AVAudioConverter *c = f ? [[AVAudioConverter alloc] initFromFormat:f.processingFormat toFormat:to] : nil;
+  AVAudioPCMBuffer *in = c ? [[AVAudioPCMBuffer alloc] initWithPCMFormat:f.processingFormat frameCapacity:16384] : nil;
+  AVAudioPCMBuffer *out = c ? [[AVAudioPCMBuffer alloc] initWithPCMFormat:to frameCapacity:16384] : nil;
+  while (c) {
+    AVAudioConverterOutputStatus s = [c convertToBuffer:out error:nil withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n, AVAudioConverterInputStatus *st) {
+      if (f.framePosition >= f.length || ![f readIntoBuffer:in error:nil] || !in.frameLength) { *st = AVAudioConverterInputStatus_EndOfStream; return nil; }
+      *st = AVAudioConverterInputStatus_HaveData; return in;
+    }];
+    if (out.frameLength) [d appendBytes:out.floatChannelData[0] length:out.frameLength * sizeof(float)];
+    if (s != AVAudioConverterOutputStatus_HaveData) break;
+  }
+  g_sttSound = d;
+}
+size_t bs_transcribe_sound(size_t from, float *out, size_t cap) {
+  size_t have = g_sttSound.length / sizeof(float);
+  if (from >= have) { g_sttSound = nil; return 0; }
+  size_t n = MIN(cap, have - from);
+  memcpy(out, (const float *)g_sttSound.bytes + from, n * sizeof(float));
+  return n;
+}
+
+static void SttRun(NSURL *audio) {
+  SFSpeechRecognizer *r = [SFSpeechRecognizer new];
+  if (!r.supportsOnDeviceRecognition) { SttDone(@{@"error": @"On-device speech recognition is not available for your language. Turn on Dictation in System Settings to download it."}); return; }
+  SFSpeechURLRecognitionRequest *q = [[SFSpeechURLRecognitionRequest alloc] initWithURL:audio];
+  q.requiresOnDeviceRecognition = YES; q.shouldReportPartialResults = YES; q.addsPunctuation = YES;
+  NSMutableDictionary<NSNumber *, NSDictionary *> *words = [NSMutableDictionary new]; // keyed by start time: long audio arrives as several utterances
+  g_sttTask = [r recognitionTaskWithRequest:q resultHandler:^(SFSpeechRecognitionResult *res, NSError *e) {
+    if (res && (res.isFinal || res.speechRecognitionMetadata)) {
+      for (SFTranscriptionSegment *s in res.bestTranscription.segments)
+        words[@((NSInteger)(s.timestamp * 100))] = @{@"t0": @(s.timestamp), @"t1": @(s.timestamp + s.duration), @"text": s.substring};
+    }
+    if (res.isFinal || e) {
+      [NSFileManager.defaultManager removeItemAtURL:audio error:nil]; // the voice copy never outlives the job
+      if (!words.count && e) { SttDone(@{@"error": e.localizedDescription}); return; }
+      NSArray *keys = [words.allKeys sortedArrayUsingSelector:@selector(compare:)];
+      SttDone(@{@"words": [words objectsForKeys:keys notFoundMarker:@{}]});
+    }
+  }];
+}
+
+int32_t bs_transcribe_start(const uint8_t *path, size_t n) {
+  static dispatch_once_t o; dispatch_once(&o, ^{ g_sttLock = [NSObject new]; });
+  if (g_sttBusy) return -1;
+  if (![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSpeechRecognitionUsageDescription"]) return -2; // macOS would kill an unbundled process
+  if (getppid() != 1) return -2; // started from a shell, macOS checks the shell's privacy text and kills us
+  g_sttBusy = YES; @synchronized(g_sttLock) { g_sttResult = nil; }
+  NSURL *src = [NSURL fileURLWithPath:BSStr(path, n)];
+  [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus st) {
+    if (st != SFSpeechRecognizerAuthorizationStatusAuthorized) { SttDone(@{@"error": @"Speech Recognition permission is off. Turn it on in System Settings, Privacy & Security."}); return; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    AVURLAsset *a = [AVURLAsset assetWithURL:src];
+    AVAssetTrack *mic = [a tracksWithMediaType:AVMediaTypeAudio].lastObject; // the microphone is always the last track
+    if (!mic) { SttDone(@{@"error": @"This take has no audio."}); return; }
+    AVMutableComposition *c = [AVMutableComposition composition];
+    [[c addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:1] insertTimeRange:mic.timeRange ofTrack:mic atTime:mic.timeRange.start error:nil];
+    NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".m4a"]]];
+    AVAssetExportSession *x = [AVAssetExportSession exportSessionWithAsset:c presetName:AVAssetExportPresetAppleM4A];
+    x.outputURL = tmp; x.outputFileType = AVFileTypeAppleM4A;
+    [x exportAsynchronouslyWithCompletionHandler:^{
+      if (x.status != AVAssetExportSessionStatusCompleted) { SttDone(@{@"error": x.error.localizedDescription ?: @"Could not read the audio."}); return; }
+      SttKeepSound(tmp);
+      dispatch_async(dispatch_get_main_queue(), ^{ SttRun(tmp); });
+    }];
+#pragma clang diagnostic pop
+  }];
+  return 0;
+}
+size_t bs_transcribe_poll(uint8_t *out, size_t cap) {
+  if (!g_sttBusy) return 0;
+  NSDictionary *r; @synchronized(g_sttLock) { r = g_sttResult; }
+  if (!r) return 0;
+  g_sttBusy = NO; g_sttTask = nil;
+  return BSOutJson(r, out, cap);
+}
+
+// ---- desktop helpers ----
+
+size_t bs_pick_video(uint8_t *out, size_t cap) {
+  NSOpenPanel *p = [NSOpenPanel openPanel];
+  p.allowedContentTypes = @[UTTypeMovie]; p.prompt = @"Add to timeline";
+  return [p runModal] == NSModalResponseOK && p.URL ? BSOut(p.URL.path, out, cap) : 0;
+}
+void bs_reveal(const uint8_t *path, size_t n) {
+  [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:BSStr(path, n)]]];
+}
+int32_t bs_png(const uint8_t *px, size_t n, uint32_t w, uint32_t h, const uint8_t *out, size_t outN) {
+  if (n < (size_t)w * h * 4 || !w || !h) return -1;
+  @autoreleasepool {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate((void *)px, w, h, 8, (size_t)w * 4, cs, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGImageRef img = CGBitmapContextCreateImage(c);
+    NSData *d = [[[NSBitmapImageRep alloc] initWithCGImage:img] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    CGImageRelease(img); CGContextRelease(c); CGColorSpaceRelease(cs);
+    return [d writeToFile:BSStr(out, outN) atomically:YES] ? 0 : -2;
+  }
+}
+void bs_pump(double seconds) { @autoreleasepool { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false); } }
+
+// ---- the floating recording panel: opens at the right edge, goes where it is dragged, stays there ----
+
+static NSString *const kPanelSpot = @"recordingPanelOrigin";
+static const CGFloat kPanelGap = 12;
+static NSPoint g_grabMouse, g_grabOrigin;
+
+static NSWindow *Panel(void) {
+  for (NSWindow *w in NSApp.windows) if ([w isKindOfClass:NSPanel.class] && w.visible && [w.title hasSuffix:@"recording"]) return w;
+  return nil;
+}
+static NSScreen *ScreenAt(NSPoint p) {
+  for (NSScreen *s in NSScreen.screens) if (NSPointInRect(p, s.frame)) return s;
+  return NSScreen.mainScreen;
+}
+/// Keeps the panel fully on its screen, and tidy against a side it was dropped close to.
+static NSPoint Settle(NSRect f) {
+  NSRect v = ScreenAt(NSMakePoint(NSMidX(f), NSMidY(f))).visibleFrame;
+  CGFloat left = NSMinX(v) + kPanelGap, right = NSMaxX(v) - f.size.width - kPanelGap;
+  CGFloat x = f.origin.x < left + 40 ? left : f.origin.x > right - 40 ? right : f.origin.x;
+  CGFloat y = MIN(MAX(f.origin.y, NSMinY(v) + kPanelGap), NSMaxY(v) - f.size.height - kPanelGap);
+  return NSMakePoint(round(x), round(y));
+}
+static NSPoint PanelSpot(double w, double h) {
+  NSString *kept = [NSUserDefaults.standardUserDefaults stringForKey:kPanelSpot];
+  if (kept) {
+    NSRect f = {NSPointFromString(kept), {w, h}};
+    for (NSScreen *s in NSScreen.screens) if (NSPointInRect(NSMakePoint(NSMidX(f), NSMidY(f)), s.frame)) return Settle(f);
+  }
+  NSRect v = ScreenAt(NSEvent.mouseLocation).visibleFrame;
+  return NSMakePoint(NSMaxX(v) - w - kPanelGap, round(NSMidY(v) - h / 2));
+}
+double bs_panel_x(double w, double h) { return PanelSpot(w, h).x; }
+double bs_panel_y(double w, double h) { return PanelSpot(w, h).y; }
+void bs_panel_grab(void) { g_grabMouse = NSEvent.mouseLocation; g_grabOrigin = Panel().frame.origin; }
+uint32_t bs_panel_drag(void) {
+  NSWindow *p = Panel();
+  if (!p) return 0;
+  NSPoint m = NSEvent.mouseLocation;
+  NSPoint to = NSMakePoint(g_grabOrigin.x + m.x - g_grabMouse.x, g_grabOrigin.y + m.y - g_grabMouse.y);
+  if (NSEvent.pressedMouseButtons & 1) { [p setFrameOrigin:to]; return 1; }
+  if (hypot(p.frame.origin.x - g_grabOrigin.x, p.frame.origin.y - g_grabOrigin.y) < 2) return 0; // a click, not a move
+  NSPoint end = Settle(p.frame);
+  [p setFrame:(NSRect){end, p.frame.size} display:YES animate:NO];
+  [NSUserDefaults.standardUserDefaults setObject:NSStringFromPoint(end) forKey:kPanelSpot];
+  return 0;
+}

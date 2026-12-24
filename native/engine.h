@@ -1,0 +1,56 @@
+// C ABI between the Blood app and Apple's media frameworks.
+// Text goes in as UTF-8 (pointer, length). Text comes out into a caller buffer; the return is the byte count.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+// Permissions and devices
+uint32_t bs_perm(uint32_t kind);          // 0 screen, 1 mic, 2 camera -> 0 unknown, 1 granted, 2 denied
+void     bs_perm_request(uint32_t kind);
+size_t   bs_sources(uint8_t *out, size_t cap); // JSON {displays, windows, cameras}; "" while still loading
+void     bs_sources_refresh(void);
+
+// Recorder
+int32_t  bs_rec_start(const uint8_t *json, size_t n);
+void     bs_rec_warm(const uint8_t *camera, size_t n); // turn the camera on ahead of bs_rec_start
+void     bs_rec_cool(void);  // turn it off again if the recording never starts
+void     bs_rec_pause(void);
+void     bs_rec_resume(void);
+void     bs_rec_stop(void);
+size_t   bs_rec_status(uint8_t *out, size_t cap); // JSON {state, seconds, error, ...}
+
+// Media
+size_t   bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap);
+
+// Preview player
+int32_t  bs_preview_load(const uint8_t *json, size_t n, const float *frames, size_t count, uint32_t max_side);
+void     bs_preview_play(void);
+void     bs_preview_pause(void);
+void     bs_preview_seek(double t);
+double   bs_preview_time(void);
+uint32_t bs_preview_playing(void);
+uint64_t bs_preview_frame(void); // CVPixelBufferRef when a new frame is ready, else 0
+
+// Render to files
+int32_t  bs_export_start(const uint8_t *json, size_t n, const float *frames, size_t count, const uint8_t *out, size_t out_n);
+double   bs_export_progress(void); // 0..1 running, 2 done, -1 failed, -2 idle
+size_t   bs_export_error(uint8_t *out, size_t cap);
+void     bs_export_cancel(void);
+int32_t  bs_still(const uint8_t *json, size_t n, const float *frames, size_t count, double t, uint32_t max_side, const uint8_t *out, size_t out_n);
+
+// On-device speech to text
+int32_t  bs_transcribe_start(const uint8_t *path, size_t n);
+size_t   bs_transcribe_sound(size_t from, float *out, size_t cap); // the voice at 8 kHz; 0 at the end, which also lets go of it
+size_t   bs_transcribe_poll(uint8_t *out, size_t cap); // "" while running, else JSON {words} or {error}
+
+// Desktop helpers
+size_t   bs_pick_video(uint8_t *out, size_t cap);
+void     bs_reveal(const uint8_t *path, size_t n);
+
+// Writes BGRA pixels as a PNG, for checking the window without a screen
+int32_t  bs_png(const uint8_t *px, size_t n, uint32_t w, uint32_t h, const uint8_t *out, size_t out_n);
+double   bs_panel_x(double w, double h); // where the recording panel opens, in screen points
+double   bs_panel_y(double w, double h);
+void     bs_panel_grab(void);            // the mouse went down on the panel
+uint32_t bs_panel_drag(void);            // follow the mouse; 0 once it is released
+void     bs_pump(double seconds); // serves the main run loop when no window does

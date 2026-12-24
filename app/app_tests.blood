@@ -1,0 +1,92 @@
+namespace studio
+
+priv fn an_app() -> App fails { EditError } {
+    let a = App.new()
+    a.p = two_takes()?
+    a.width = 1432.0 // 100 points a second for the 14 second timeline
+    a
+}
+
+priv fn drag(mut a: App, id: u64, part: Part, dx: f64, x: f64) {
+    a.on(.DragClip { id, part, stage: .Start, dx: 0.0, x: x - dx })
+    a.on(.DragClip { id, part, stage: .Move, dx: dx * 0.5, x: x - dx * 0.5 })
+    a.on(.DragClip { id, part, stage: .Move, dx, x })
+    a.on(.DragClip { id, part, stage: .End, dx, x })
+}
+
+test "dragging a clip past another swaps them, as one undo step" {
+    let a = an_app()?
+    let (first, second) = (a.p.clips[0].id, a.p.clips[1].id)
+    drag(mut a, second, .Body, -1000.0, 100.0)
+    assert a.p.clips[0].id == second && a.p.clips[1].id == first
+    assert a.undo.len() == 1
+    a.on(.Undo)
+    assert a.p.clips[0].id == first
+    a.on(.Redo)
+    assert a.p.clips[0].id == second
+}
+
+test "dragging edges trims, and past the media stops at its end" {
+    let a = an_app()?
+    let id = a.p.clips[0].id
+    drag(mut a, id, .Right, -300.0, 716.0)
+    assert close(a.p.clips[0].end, 7.0)
+    drag(mut a, id, .Left, -500.0, 0.0)
+    assert close(a.p.clips[0].start, 0.0)
+    drag(mut a, id, .Right, 99999.0, 99999.0)
+    assert close(a.p.clips[0].end, 10.0)
+}
+
+test "a click on a clip selects it and changes nothing" {
+    let a = an_app()?
+    let was = a.p.clone()
+    let id = a.p.clips[1].id
+    drag(mut a, id, .Body, 1.0, 1200.0)
+    assert a.p == was && a.clip == id && a.undo.len() == 0
+}
+
+test "a refused edit says why and leaves the project alone" {
+    let a = an_app()?
+    let was = a.p.clone()
+    a.on(.Split) // the playhead is at 0
+    assert a.p == was && a.toast.len() > 0 && a.undo.len() == 0
+}
+
+test "moving a slider is one undo step" {
+    let a = an_app()?
+    a.now_ns = 5_000_000_000
+    a.on(.Look { edit: .Padding { v: 0.1 } })
+    a.now_ns += 100_000_000
+    a.on(.Look { edit: .Padding { v: 0.15 } })
+    assert a.undo.len() == 1
+    a.on(.Undo)
+    assert close(a.p.style.padding, 0.07)
+}
+
+test "zooms stop at their neighbours" {
+    let p = two_takes()?
+    let left = p.add_zoom("a", 1.0, 3.0, 2.0, .None)?
+    let right = p.add_zoom("a", 5.0, 6.0, 2.0, .None)?
+    drag_zoom(mut p, left, .Right, 9.0)
+    drag_zoom(mut p, right, .Body, 99.0)
+    assert close(p.takes[0].zooms[0].end, 5.0)
+    assert close(p.takes[0].zooms[1].end, 10.0) && close(p.takes[0].zooms[1].start, 9.0)
+}
+
+test "cutting words removes exactly what they cover" {
+    let a = an_app()?
+    a.p.takes[0].words = [Word { t0: 1.0, t1: 1.5, text: "one" }, Word { t0: 2.0, t1: 2.5, text: "two" }, Word { t0: 3.0, t1: 3.5, text: "three" }]
+    a.on(.PickWord { ix: 2 })
+    a.on(.PickWord { ix: 1 })
+    a.on(.CutWords)
+    assert close(a.p.duration(), 12.5)
+    let left = a.p.transcript()
+    assert left.len() == 1 && left[0].text == "one"
+}
+
+test "a zoom given in timeline seconds lands on the take under it" {
+    let p = two_takes()?
+    p.set_speed(p.clips[1].id, 2.0)?
+    let _ = p.zoom_on_timeline(10.5, 11.0, 2.0, .Some((0.2, 0.3)))?
+    assert close(p.takes[1].zooms[0].start, 1.0) && close(p.takes[1].zooms[0].end, 2.0)
+}

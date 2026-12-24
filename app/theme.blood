@@ -1,0 +1,139 @@
+/// Blood theme and the few controls every panel shares.
+namespace studio
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+pub fn veil(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+pub const NIGHT: u32 = 0x0d0506u32
+pub const PANEL: u32 = 0x16090bu32
+pub const RAISED: u32 = 0x231013u32
+pub const LIFTED: u32 = 0x32171bu32
+pub const LINE: u32 = 0x34181cu32
+pub const ARTERY: u32 = 0xe0112bu32
+pub const BRIGHT: u32 = 0xff3b4eu32
+pub const BONE: u32 = 0xf4e9e6u32
+pub const MUTED: u32 = 0xa58a8cu32
+
+pub fn face(mut v: ui.View<Msg>, pt: f32, weight: u8, rgb: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt, weight), color: .Some(ink(rgb)) })
+}
+
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, weight: u8, rgb: u32) {
+    let st = face(mut v, pt, weight, rgb)
+    v.text(key, text, st)
+}
+
+/// A small heading above a group of controls.
+pub fn heading(mut v: ui.View<Msg>, key: str, text: str) { say(mut v, key, text, 11.0, ui.FACE_SEMIBOLD, MUTED) }
+
+pub enum Look { Primary, Quiet, Bare, On }
+
+priv fn look_style(mut v: ui.View<Msg>, look: Look, radius: f32) -> ui.StyleId {
+    let (bg, hover, press) = match look {
+        .Primary => (ink(ARTERY), ink(0xf22a42u32), ink(0xb80d22u32))
+        .Quiet => (ink(RAISED), ink(LIFTED), ink(0x3f1d22u32))
+        .Bare => (veil(BONE, 0.0), veil(BONE, 0.08), veil(BONE, 0.14))
+        .On => (veil(ARTERY, 0.30), veil(ARTERY, 0.40), veil(ARTERY, 0.50))
+    }
+    v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(press), radius, font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+}
+
+/// Button with an SF Symbol, a word, or both. `label` is always there for screen readers.
+pub fn press(mut v: ui.View<Msg>, key: str, symbol: str, label: str, wordy: bool, w: ui.Sizing, h: f32, look: Look, move msg: Msg) {
+    let rgb: u32 = match look { .Primary => 0xffffffu32, .On => 0xffd9ddu32, _ => BONE }
+    let st = look_style(mut v, look, 7.0)
+    v.stack(key, ui.Box { w, h: .Fixed { pt: h } }) { mut v =>
+        v.button_box("hit", label, .Fill, .Fill, st, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if symbol.len() > 0 { v.system_symbol("symbol", symbol, 18.0, 13.0, 2u8, .Color { color: ink(rgb) }) }
+            if wordy { say(mut v, "word", label, 12.5, ui.FACE_MEDIUM, rgb) }
+        }
+    }
+}
+
+/// Icon-only button.
+pub fn icon(mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, move msg: Msg) {
+    press(mut v, key, symbol, label, false, .Fixed { pt: 32.0 }, 30.0, if on { .On } else { .Bare }, move msg)
+}
+
+/// Label, value and a draggable track. `pick` gets the new value.
+pub fn dial(mut v: ui.View<Msg>, key: str, label: str, shown: str, value: f64, lo: f64, hi: f64, pick: |f64| -> Msg) {
+    let ratio = ui.clamp01(((value - lo) / (hi - lo)).to_f32())
+    let nudged = pick(std.num.min<f64>(hi, value + (hi - lo) * 0.05))
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            say(mut v, "label", label, 12.5, ui.FACE_REGULAR, BONE)
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            say(mut v, "value", shown, 12.0, ui.FACE_MONO, MUTED)
+        }
+        v.stack("track", ui.Box { h: .Fixed { pt: 20.0 } }) { mut v =>
+            let width = 256.0f32
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+            v.button_box("hit", label, .Fill, .Fill, clear, move nudged)
+            v.on_drag { ev =>
+                if ev.kind is .Cancel { Option<Msg>.None } else { .Some(pick(lo + (hi - lo) * ev.ratio_x().to_f64())) }
+            }
+            v.row("rail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(LIFTED)), clip_children: true })
+                v.row("bar", ui.Box { h: .Fixed { pt: 4.0 }, style: rail }) { mut v =>
+                    let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)) })
+                    v.rect("fill", ui.Box { w: .Fixed { pt: width * ratio }, h: .Fill, style: fill })
+                }
+            }
+            v.row("thumbs", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.spacer("before", .Fixed { pt: (width - 14.0) * ratio }, .Fixed { pt: 1.0 })
+                let knob = v.style(ui.Style { corners: .Circle, bg: .Some(ink(BONE)), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.4 })
+                v.rect("knob", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: knob })
+            }
+        }
+    }
+}
+
+pub fn flip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { h: .Fixed { pt: 28.0 } }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+        v.button_box("hit", label, .Fill, .Fill, clear, move msg)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            say(mut v, "label", label, 12.5, ui.FACE_REGULAR, BONE)
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(ARTERY) } else { ink(LIFTED) }) })
+            v.row("track", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, style: track }) { mut v =>
+                v.spacer("before", .Fixed { pt: if on { 16.0 } else { 2.0 } }, .Fixed { pt: 1.0 })
+                let knob = v.style(ui.Style { corners: .Circle, bg: .Some(ink(BONE)) })
+                v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+            }
+        }
+    }
+}
+
+/// A row of choices of which one is on.
+pub fn choice(mut v: ui.View<Msg>, key: str, names: Vec<str>, picked: u64, pick: |u64| -> Msg) {
+    let well = v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 8.0, pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { gap: 2.0, align: .Center, style: well }) { mut v =>
+        for i in 0..names.len() {
+            press(mut v, names[i], "", names[i], true, .Fill, 26.0, if i == picked { .On } else { .Bare }, pick(i))
+        }
+    }
+}
+
+/// `m:ss.t`
+pub fn clock(t: f64) -> str {
+    let tenths = std.f64.round(std.num.max<f64>(t, 0.0) * 10.0).to_u64()
+    let s = tenths / 10
+    let pad = if s % 60 < 10 { "0" } else { "" }
+    "${s / 60}:$pad${s % 60}.${tenths % 10}"
+}
+
+pub fn percent(x: f64) -> str { "${std.f64.round(x * 100.0).to_u64()}%" }
+
+/// One decimal, for speeds and zoom levels.
+pub fn times(x: f64) -> str {
+    let h = std.f64.round(x * 100.0).to_u64()
+    let r = h % 100
+    if r == 0 { "${h / 100}x" } else if r % 10 == 0 { "${h / 100}.${r / 10}x" } else { "${h / 100}.${if r < 10 { "0" } else { "" }}${r}x" }
+}

@@ -1,0 +1,112 @@
+/// Projects on disk: `<root>/<name>/project.json` with media in `takes/<id>/`.
+/// Every write holds the project's lock and bumps its revision.
+namespace studio
+
+pub fn root_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODCAP_HOME") is .Some(r) { if r.len() > 0 { return r.clone() } }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/Movies/$PRODUCT"
+}
+
+/// Turns a title into a safe folder name.
+pub fn slug(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let keep = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if keep { out.push(name[i..i + 1]) } else if out.len() > 0 && !out.ends_with("-") { out.push("-") }
+        if out.len() >= 60 { break }
+    }
+    while out.ends_with("-") { out = out[..out.len() - 1].clone() }
+    if out.len() == 0 { "untitled" } else { out }
+}
+
+priv fn io_message(what: str, e: std.sys.IoError) -> EditError { EditError { message: "Could not $what: ${e.kind}" } }
+
+pub fn load(dir: str) -> Project needs { std.sys.Fs } fails { EditError } {
+    let text = try { std.sys.Fs.read_text("$dir/project.json")? } catch {
+        std.sys.IoError { .. } => fail EditError { message: "No project at $dir." }
+        std.Malformed { .. } => fail EditError { message: "The project file is not valid text." }
+    }
+    try { std.json.decode<Project>(text)? } catch { e => fail EditError { message: "The project file is damaged: $e" } }
+}
+
+priv fn write_project(dir: str, p: Project) needs { std.sys.Fs } fails { EditError } {
+    let text = std.json.encode<Project>(p)
+    let pretty = std.json.format_pretty(text) ?? text.clone()
+    try { std.sys.Fs.write_atomic("$dir/project.json", std.bytes.of_str(pretty))? } catch { e => fail io_message("save the project", e) }
+}
+
+/// Creates a project and returns its folder. A taken name gets a number.
+pub fn create(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EditError } {
+    let base = "${root_dir()}/${slug(name)}"
+    let dir = base.clone()
+    let n: u64 = 2
+    while std.sys.Fs.exists(dir) ?? false {
+        dir = "$base-$n"
+        n += 1
+    }
+    try { std.sys.Fs.make_dir_all("$dir/takes")? } catch { e => fail io_message("create the project folder", e) }
+    write_project(dir, Project { name: name.clone(), revision: 1 })?
+    dir
+}
+
+/// Folder names of all projects.
+pub fn list_projects() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    let root = root_dir()
+    for e in std.sys.Fs.list(root) ?? [] {
+        if std.sys.Fs.exists("$root/${e.name}/project.json") ?? false { out.push(e.name.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// Opens and locks the project's lock file. Pass the result to `unlock`.
+priv fn lock(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { EditError } {
+    let path = "$dir/.lock"
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateNoFollow)? } catch { e => fail io_message("open the project lock", e) }
+    let bad: Option<EditError> = try { std.sys.Fs.lock(fd, .Exclusive)?; .None } catch { e => .Some(io_message("lock the project", e)) }
+    if move bad is .Some(e) {
+        std.sys.Fs.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+/// Closing the file releases the lock.
+priv fn unlock(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move fd) }
+
+/// Loads, edits and saves in one locked step. Nothing is written if `edit` fails.
+@inline
+pub fn update<R>(dir: str, edit: |mut Project| -> R from { edit } fails E) -> R needs { std.sys.Fs } fails { EditError, E } {
+    let _ = load(dir)? // a clear message before a lock file appears in a wrong folder
+    let fd = lock(dir)?
+    defer unlock(move fd)
+    let p = load(dir)?
+    let r = edit(mut p)?
+    p.revision += 1
+    write_project(dir, p)?
+    r
+}
+
+/// Saves the app's copy if nobody saved since it was loaded. Returns false when somebody did.
+pub fn save_if_current(dir: str, mut p: Project) -> bool needs { std.sys.Fs } fails { EditError } {
+    let fd = lock(dir)?
+    defer unlock(move fd)
+    if load(dir)?.revision != p.revision { return false }
+    p.revision += 1
+    write_project(dir, p)?
+    true
+}
+
+pub fn load_pointer(dir: str, t: Take) -> Vec<Sample> needs { std.sys.Fs } {
+    if t.pointer.len() == 0 { return [] }
+    decode_pointer(std.sys.Fs.read(media_path(dir, t.id, t.pointer)) ?? [])
+}
+
+pub fn load_pointers(dir: str, p: Project) -> Vec<Vec<Sample>> needs { std.sys.Fs } {
+    let out: Vec<Vec<Sample>> = []
+    for t in p.takes { out.push(load_pointer(dir, t)) }
+    out
+}

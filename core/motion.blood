@@ -1,0 +1,319 @@
+/// Turns a project into what the renderer draws: a small JSON plan, and one row of numbers for
+/// every 1/60 s holding where the picture, the zoom and the pointer are.
+namespace studio
+
+pub const FPS: u64 = 60
+/// Numbers per frame. `native/render.m` reads the same order.
+pub const STRIDE: u64 = 10
+pub const ACCENT: str = "ff3b4e"
+
+/// How quickly the shot moves in and out, how quickly it chases the pointer, and how quickly the
+/// drawn pointer chases the real one. Higher is snappier.
+priv const ZOOM_RATE: f64 = 6.5
+priv const FOLLOW_RATE: f64 = 4.0
+priv const POINTER_RATE: f64 = 24.0
+/// The pointer spring trails by about this long, so read that far ahead.
+priv const POINTER_LEAD: f64 = 0.08
+priv const CLICK_FADE: f64 = 0.45
+
+@derive(Copy, Eq)
+pub struct Sample { pub t: f64, pub x: f64, pub y: f64, pub down: bool }
+
+/// A critically damped spring: it settles without ever overshooting.
+@derive(Copy)
+pub struct Spring { pub x: f64, pub v: f64 = 0.0 }
+
+pub fn Spring.step(mut s: Spring, target: f64, rate: f64, dt: f64) {
+    let e = std.f64.exp(0.0 - rate * dt)
+    let d = s.x - target
+    let k = (s.v + rate * d) * dt
+    s.x = target + (d + k) * e
+    s.v = (s.v - rate * k) * e
+}
+
+/// Decodes the recorder's 16-byte pointer records.
+pub fn decode_pointer(bytes: [u8]) -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    let at: u64 = 0
+    while at + 16 <= bytes.len() {
+        out.push(Sample {
+            t: std.bytes.load_u32_le(bytes, at).to_f64() / 1000000.0
+            x: std.bytes.load_u32_le(bytes, at + 4).to_f64() / 1000000.0 - 1.0
+            y: std.bytes.load_u32_le(bytes, at + 8).to_f64() / 1000000.0 - 1.0
+            down: std.bytes.load_u32_le(bytes, at + 12) != 0
+        })
+        at += 16
+    }
+    out
+}
+
+/// Index of the last sample at or before `t`.
+priv fn sample_at(s: Vec<Sample>, t: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = s.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if s[mid].t <= t { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Moments the button went down, inside the picture.
+pub fn clicks(s: Vec<Sample>) -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    for i in 0..s.len() {
+        let was = i > 0 && s[i - 1].down
+        if s[i].down && !was && inside(s[i]) { out.push(s[i]) }
+    }
+    out
+}
+
+priv fn inside(p: Sample) -> bool { p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0 }
+
+/// Suggests zooms around bursts of clicks, moving in just before the first and out after the last.
+pub fn suggest_zooms(s: Vec<Sample>, duration: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for c in clicks(s) {
+        // No time left to zoom in, and most likely the click that stopped the recording.
+        if c.t > duration - 0.5 { continue }
+        let from = std.num.max<f64>(c.t - 0.7, 0.0)
+        let to = std.num.min<f64>(c.t + 1.8, duration)
+        let n = out.len()
+        if n > 0 && from - out[n - 1].1 < 1.0 { out[n - 1] = (out[n - 1].0, to) } else { out.push((from, to)) }
+    }
+    out
+}
+
+/// Replaces a take's zooms with suggestions from its clicks. Returns how many were made.
+pub fn Project.auto_zoom(mut p: Project, take: str, s: Vec<Sample>, scale: f64) -> u64 fails { EditError } {
+    let .Some(ti) = p.take_index(take) else { fail EditError { message: "There is no take $take." } }
+    p.takes[ti].zooms = []
+    let made: u64 = 0
+    for z in suggest_zooms(s, p.takes[ti].duration) {
+        if z.1 - z.0 < 0.3 { continue }
+        let _ = p.add_zoom(take, z.0, z.1, scale, .None)?
+        made += 1
+    }
+    made
+}
+
+// ---- framing ----
+
+@derive(Copy)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// The area pictures sit in, inside the padding, in canvas pixels.
+priv fn stage(w: f64, h: f64, padding: f64) -> Rect {
+    let pad = std.num.clamp<f64>(padding, 0.0, 0.3) * std.num.min<f64>(w, h)
+    Rect { x: pad, y: pad, w: w - pad * 2.0, h: h - pad * 2.0 }
+}
+
+/// One axis: center a picture that fits, otherwise bring the focus to the middle without
+/// ever pulling an edge past the stage.
+priv fn place_axis(focus: f64, size: f64, from: f64, len: f64) -> f64 {
+    if size <= len { return from + (len - size) * 0.5 }
+    std.num.clamp<f64>(from + len * 0.5 - focus * size, from + len - size, from)
+}
+
+pub fn frame_picture(sw: f64, sh: f64, st: Rect, fill: bool, zoom: f64, fx: f64, fy: f64) -> Rect {
+    let kx = st.w / sw
+    let ky = st.h / sh
+    let k = (if fill { std.num.max<f64>(kx, ky) } else { std.num.min<f64>(kx, ky) }) * zoom
+    let w = sw * k
+    let h = sh * k
+    Rect { x: place_axis(fx, w, st.x, st.w), y: place_axis(fy, h, st.y, st.h), w, h }
+}
+
+priv fn zoom_at(t: Take, src: f64) -> Option<Zoom> {
+    for z in t.zooms { if src >= z.start && src < z.end { return .Some(z) } }
+    .None
+}
+
+/// Builds the motion table. `pointers[i]` belongs to `p.takes[i]`.
+pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
+    let (cw, ch) = canvas_size(p.style.aspect, 1080)
+    let w = cw.to_f64()
+    let h = ch.to_f64()
+    let st = stage(w, h, p.style.padding)
+    let fill = p.style.framing == "fill"
+    let total = p.duration()
+    let frames = std.f64.floor(total * FPS.to_f64()).to_u64() + 1
+    let out: Vec<f32> = Vec.with_capacity<f32>(frames * STRIDE)
+    if p.clips.len() == 0 { return out }
+    let dt = 1.0 / FPS.to_f64()
+    let zoom = Spring { x: 1.0 }
+    let fx = Spring { x: 0.5 }
+    let fy = Spring { x: 0.5 }
+    let px = Spring { x: 0.5 }
+    let py = Spring { x: 0.5 }
+    let ix: u64 = 0
+    let clip_at: f64 = 0.0
+    let fresh = true
+    for f in 0..frames {
+        let t = f.to_f64() * dt
+        while ix + 1 < p.clips.len() && t >= clip_at + p.clips[ix].length() {
+            clip_at += p.clips[ix].length()
+            // A split that still plays straight through must not disturb the camera.
+            let joined = p.clips[ix].take == p.clips[ix + 1].take && std.f64.abs(p.clips[ix].end - p.clips[ix + 1].start) < 0.001
+            ix += 1
+            if !joined { fresh = true }
+        }
+        let c = p.clips[ix]
+        let src = std.num.min<f64>(c.start + (t - clip_at) * c.speed, c.end)
+        let .Some(ti) = p.take_index(c.take) else { continue }
+        let track = pointers[ti]
+        let has = track.len() > 0
+        let now = if has { track[sample_at(track, src + POINTER_LEAD * c.speed)] } else { Sample { t: src, x: 0.5, y: 0.5, down: false } }
+        let z = zoom_at(p.takes[ti], src)
+        let (want_zoom, want_x, want_y) = match z {
+            .Some(q) => if q.follow { (q.scale, now.x, now.y) } else { (q.scale, q.x, q.y) }
+            .None => { let one: f64 = 1.0; (one, now.x, now.y) }
+        }
+        let tx = std.num.clamp<f64>(want_x, 0.0, 1.0)
+        let ty = std.num.clamp<f64>(want_y, 0.0, 1.0)
+        if fresh {
+            zoom = Spring { x: want_zoom }
+            fx = Spring { x: tx }
+            fy = Spring { x: ty }
+            px = Spring { x: now.x }
+            py = Spring { x: now.y }
+            fresh = false
+        } else {
+            zoom.step(want_zoom, ZOOM_RATE, dt)
+            // With the whole picture in view the focus is invisible, so let it catch up fast.
+            let idle = !fill && zoom.x < 1.02
+            fx.step(tx, if idle { 30.0 } else { FOLLOW_RATE }, dt)
+            fy.step(ty, if idle { 30.0 } else { FOLLOW_RATE }, dt)
+            px.step(now.x, POINTER_RATE, dt)
+            py.step(now.y, POINTER_RATE, dt)
+        }
+        let r = frame_picture(p.takes[ti].width.to_f64(), p.takes[ti].height.to_f64(), st, fill, zoom.x, fx.x, fy.x)
+        let shown = has && px.x >= -0.005 && px.x <= 1.005 && py.x >= -0.005 && py.x <= 1.005
+        out.push((r.x / w).to_f32())
+        out.push((r.y / h).to_f32())
+        out.push((r.w / w).to_f32())
+        out.push((r.h / h).to_f32())
+        out.push(((r.x + px.x * r.w) / w).to_f32())
+        out.push(((r.y + py.x * r.h) / h).to_f32())
+        out.push(if shown && p.style.cursor > 0.05 { 1.0 } else { 0.0 })
+        out.push(if has { click_glow(track, src).to_f32() } else { 0.0 })
+        out.push(zoom.x.to_f32())
+        out.push(ix.to_f32())
+    }
+    out
+}
+
+/// 1 the instant the button goes down, fading to 0.
+priv fn click_glow(s: Vec<Sample>, t: f64) -> f64 {
+    let i = sample_at(s, t)
+    let steps: u64 = 0
+    while s[i].t <= t && t - s[i].t < CLICK_FADE && steps < 200 {
+        if s[i].down && (i == 0 || !s[i - 1].down) { return 1.0 - (t - s[i].t) / CLICK_FADE }
+        if i == 0 { break }
+        i -= 1
+        steps += 1
+    }
+    0.0
+}
+
+// ---- plan ----
+
+@derive(std.Json)
+pub struct PlanClip { pub video: str, pub camera: str, pub start: f64, pub len: f64, pub speed: f64, pub volume: f64, pub clip: Vec<f64> }
+
+@derive(std.Json)
+pub struct PlanWord { pub t0: f64, pub text: str }
+
+@derive(std.Json)
+pub struct PlanCaption { pub t0: f64, pub t1: f64, pub words: Vec<PlanWord> }
+
+@derive(std.Json)
+pub struct PlanCamera { pub show: bool, pub round: bool, pub corner: u64, pub size: f64 }
+
+@derive(std.Json)
+pub struct Plan {
+    pub w: u64
+    pub h: u64
+    pub fps: u64
+    pub accent: str
+    pub background: Vec<str>
+    pub radius: f64
+    pub shadow: f64
+    pub cursor: f64
+    pub captionSize: f64
+    pub camera: PlanCamera
+    pub clips: Vec<PlanClip>
+    pub captions: Vec<PlanCaption>
+}
+
+pub struct Backdrop { pub name: str, pub colors: Vec<str> }
+
+/// Base, far corner and glow for each background.
+pub fn backdrops() -> Vec<Backdrop> {
+    [
+        Backdrop { name: "Artery", colors: ["2a0309", "0b0203", "b3101f"] },
+        Backdrop { name: "Crimson", colors: ["8a0f1d", "2b0207", "ff4a5c"] },
+        Backdrop { name: "Plasma", colors: ["f2b38f", "c43b4f", "ffe3c2"] },
+        Backdrop { name: "Bone", colors: ["f5ede7", "d8c7bd", "ffffff"] },
+        Backdrop { name: "Midnight", colors: ["12142a", "05060d", "4a2a86"] },
+        Backdrop { name: "Vein", colors: ["0f3d5e", "06141f", "2a9fb8"] },
+        Backdrop { name: "Moss", colors: ["1f3b2d", "08120d", "6fae7a"] },
+        Backdrop { name: "Black", colors: ["000000", "000000"] },
+    ]
+}
+
+/// Breaks the transcript into short on-screen phrases.
+pub fn phrases(said: Vec<Spoken>, max_words: u64, max_chars: u64) -> Vec<PlanCaption> {
+    let words: Vec<Spoken> = [] // nobody wants their "um"s on screen
+    for w in said { if !is_filler(w.text) { words.push(w.clone()) } }
+    let out: Vec<PlanCaption> = []
+    let cur: Vec<PlanWord> = []
+    let chars: u64 = 0
+    for i in 0..words.len() {
+        cur.push(PlanWord { t0: words[i].t0, text: words[i].text.clone() })
+        chars += words[i].text.len() + 1
+        let last = i + 1 == words.len()
+        let next_t = if last { words[i].t1 + 0.4 } else { words[i + 1].t0 }
+        let ends = words[i].text.ends_with(".") || words[i].text.ends_with("?") || words[i].text.ends_with("!")
+        let full = cur.len() >= max_words || (!last && chars + words[i + 1].text.len() > max_chars)
+        if last || full || ends || next_t - words[i].t1 > 0.6 {
+            let t1 = std.num.min<f64>(words[i].t1 + 0.4, std.num.max<f64>(next_t, words[i].t1))
+            let done = std.mem.replace(mut cur, [])
+            out.push(PlanCaption { t0: done[0].t0, t1, words: move done })
+            chars = 0
+        }
+    }
+    out
+}
+
+/// `dir` is the project folder, so the plan carries absolute paths.
+pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
+    let (w, h) = canvas_size(p.style.aspect, short_side)
+    let clip_box: Vec<f64> = []
+    if p.style.framing == "fill" {
+        let st = stage(w.to_f64(), h.to_f64(), p.style.padding)
+        clip_box = [st.x / w.to_f64(), st.y / h.to_f64(), st.w / w.to_f64(), st.h / h.to_f64()]
+    }
+    let clips: Vec<PlanClip> = []
+    for c in p.clips {
+        let .Some(ti) = p.take_index(c.take) else { continue }
+        let t = p.takes[ti]
+        clips.push(PlanClip {
+            video: media_path(dir, t.id, t.video)
+            camera: if t.camera.len() > 0 { media_path(dir, t.id, t.camera) } else { "" }
+            start: c.start, len: c.end - c.start, speed: c.speed, volume: c.volume, clip: clip_box.clone()
+        })
+    }
+    let looks = backdrops()
+    let look = std.num.min<u64>(p.style.background, looks.len() - 1)
+    let tall = p.style.aspect == "9:16" || p.style.aspect == "4:5"
+    Plan {
+        w, h, fps, accent: ACCENT, background: looks[look].colors.clone()
+        radius: p.style.radius, shadow: p.style.shadow, cursor: p.style.cursor, captionSize: p.style.caption_size
+        camera: PlanCamera { show: p.style.camera, round: p.style.camera_round, corner: p.style.camera_corner, size: p.style.camera_size }
+        clips: move clips
+        captions: if p.style.captions { phrases(p.transcript(), if tall { 3 } else { 6 }, if tall { 18 } else { 36 }) } else { [] }
+    }
+}
+
+pub fn media_path(dir: str, take: str, file: str) -> str { "$dir/takes/$take/$file" }

@@ -1,0 +1,95 @@
+/// How an agent's process asks the open app to do what only the app may do: record the screen and
+/// listen to speech, whose permissions macOS gives to the app. Requests and answers are small files
+/// in `<root>/.agent`.
+namespace studio
+
+@derive(std.Json)
+pub struct Settings {
+    /// Off until the user turns it on in the record sheet.
+    pub agents_record: bool = false
+    pub mic: bool = true
+    pub system: bool = false
+    pub camera: str = ""
+}
+
+@derive(std.Json)
+pub struct Ask {
+    /// `open`, `sources`, `record`, `pause`, `resume`, `stop`, `status` or `transcribe`.
+    pub verb: str
+    /// Folder of the project.
+    pub dir: str = ""
+    pub display: u64 = 0
+    pub window: u64 = 0
+    pub mic: Option<bool> = .None
+    pub system: Option<bool> = .None
+    /// Timeline second to insert at; below zero appends.
+    pub at: f64 = -1.0
+}
+
+@derive(std.Json)
+pub struct Answer { pub ok: bool, pub text: str, pub busy: bool = false }
+
+pub fn agent_dir() -> str needs { std.sys.Env } { "${root_dir()}/.agent" }
+
+pub fn load_settings() -> Settings needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text("${root_dir()}/settings.json") ?? "{}"
+    std.json.decode<Settings>(text) ?? Settings {}
+}
+
+/// Best effort: a full disk must not stop a recording.
+pub fn save_settings(s: Settings) needs { std.sys.Fs, std.sys.Env } {
+    let _: Option<()> = try std.sys.Fs.make_dir_all(root_dir())
+    let _: Option<()> = try std.sys.Fs.write_atomic("${root_dir()}/settings.json", std.bytes.of_str(std.json.encode<Settings>(s)))
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// The app writes the time every second or so; a fresh one means somebody is there to answer.
+pub fn beat() needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let _: Option<()> = try std.sys.Fs.make_dir_all(agent_dir())
+    let _: Option<()> = try std.sys.Fs.write_atomic("${agent_dir()}/alive", std.bytes.of_str("${wall_ms()}"))
+}
+
+pub fn app_alive() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let at = std.num.parse_u64(std.sys.Fs.read_text("${agent_dir()}/alive") ?? "0") ?? 0
+    wall_ms() < at + 5000
+}
+
+/// Requests waiting for the app, oldest first. Taking one removes its file.
+pub fn take_asks() -> Vec<(str, Ask)> needs { std.sys.Fs, std.sys.Env } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(agent_dir()) ?? [] { if e.name.ends_with(".ask") { names.push(e.name.clone()) } }
+    names.sort()
+    let out: Vec<(str, Ask)> = []
+    for n in names {
+        let path = "${agent_dir()}/$n"
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let _: Option<()> = try std.sys.Fs.remove(path)
+        let got: Option<Ask> = try std.json.decode<Ask>(text)
+        if move got is .Some(a) { out.push((n[..n.len() - 4].clone(), move a)) }
+    }
+    out
+}
+
+pub fn answer(id: str, r: Answer) needs { std.sys.Fs, std.sys.Env } {
+    let _: Option<()> = try std.sys.Fs.write_atomic("${agent_dir()}/$id.answer", std.bytes.of_str(std.json.encode<Answer>(r)))
+}
+
+/// Asks the app and waits for its answer.
+pub fn ask_app(a: Ask) -> Answer needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { EditError } {
+    if !app_alive() { fail EditError { message: "$PRODUCT is not open. Ask the user to open it, or run: open -a $PRODUCT" } }
+    let id = "${wall_ms()}-${std.sys.Clock.now() % 1_000_000}"
+    let path = "${agent_dir()}/$id"
+    try { std.sys.Fs.write_atomic("$path.ask", std.bytes.of_str(std.json.encode<Ask>(a)))? } catch { e => fail EditError { message: "Could not reach the app: ${e.kind}" } }
+    for _ in 0..300u64 {
+        std.time.sleep(std.time.millis(50))
+        let got: Option<str> = .None
+        if std.sys.Fs.exists("$path.answer") ?? false { got = .Some(std.sys.Fs.read_text("$path.answer") ?? "") }
+        if move got is .Some(text) {
+            let _: Option<()> = try std.sys.Fs.remove("$path.answer")
+            return std.json.decode<Answer>(text) ?? fail EditError { message: "The app sent an answer that could not be read." }
+        }
+    }
+    let _: Option<()> = try std.sys.Fs.remove("$path.ask")
+    fail EditError { message: "The app did not answer in 15 seconds." }
+}
