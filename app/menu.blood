@@ -67,7 +67,7 @@ pub fn App.menu(a: App) -> MenuLook {
         ways_to_record(mut items, 0, "")
         if a.dir.len() > 0 { ways_to_record(mut items, MENU_ADD, "Add a Clip to ${a.p.name}") }
         items.push(MenuItem {})
-        items.push(MenuItem { id: MENU_MIC, title: "Microphone", on: a.cfg.mic })
+        items.push(MenuItem { id: MENU_MIC, title: if a.cfg.mic && a.mic_name.len() > 0 { "Microphone: ${a.mic_name}" } else { "Microphone" }, on: a.cfg.mic })
         items.push(MenuItem { id: MENU_SYSTEM, title: "Sound from the Mac", on: a.cfg.system })
         if a.cfg.camera.len() > 0 { items.push(MenuItem { id: MENU_CAMERA, title: "Camera", on: true }) }
         items.push(MenuItem {})

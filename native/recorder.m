@@ -34,6 +34,8 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   BOOL _wasDown, _ownClick;
   size_t _w, _h;
   uint64_t _fakeFrame;
+  BOOL _heard;    // the microphone has made a sound
+  double _loudAt; // and when it last did, in recorded seconds
 }
 
 - (instancetype)init {
@@ -162,6 +164,13 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   CFRelease(copy);
 }
 
+- (void)takeMic:(CMSampleBufferRef)sb {
+  float peak = BSPeak(sb);
+  BSMicHeard(peak);
+  if (_based && peak > 0.0003f) { _heard = YES; _loudAt = [self seconds]; } // -70 dB; a quiet room is about -55
+  [self takeAudio:sb input:_mic last:&_lastMic];
+}
+
 // ---- ScreenCaptureKit ----
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
@@ -174,7 +183,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   } else if (type == SCStreamOutputTypeAudio) {
     [self takeAudio:sb input:_sys last:&_lastSys];
   } else if (@available(macOS 15.0, *)) {
-    if (type == SCStreamOutputTypeMicrophone) [self takeAudio:sb input:_mic last:&_lastMic];
+    if (type == SCStreamOutputTypeMicrophone) [self takeMic:sb];
   }
 }
 
@@ -229,7 +238,11 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
       sc.capturesAudio = self->_sys != nil;
       sc.excludesCurrentProcessAudio = YES;
       sc.sampleRate = 48000; sc.channelCount = 2;
-      if (@available(macOS 15.0, *)) sc.captureMicrophone = self->_mic != nil;
+      if (@available(macOS 15.0, *)) {
+        sc.captureMicrophone = self->_mic != nil;
+        NSString *mic = self->_cfg[@"mic_id"];
+        if (mic.length && [AVCaptureDevice deviceWithUniqueID:mic]) sc.microphoneCaptureDeviceID = mic; // else the one macOS uses
+      }
       SCStream *s = [[SCStream alloc] initWithFilter:filter configuration:sc delegate:self];
       NSError *err = nil;
       [s addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self->_q error:&err];
@@ -388,11 +401,11 @@ static BOOL OverOwnWindow(CGPoint p) {
   CMAudioFormatDescriptionRef fmt = NULL; CMBlockBufferRef bb = NULL; CMSampleBufferRef sb = NULL;
   CMAudioFormatDescriptionCreate(NULL, &d, 0, NULL, 0, NULL, NULL, &fmt);
   float buf[1600];
-  for (int i = 0; i < 1600; i++) buf[i] = 0.1f * sinf((float)(self->_fakeFrame * 1600 + i) * 2 * (float)M_PI * 220 / 48000);
+  for (int i = 0; i < 1600; i++) buf[i] = ([_cfg[@"hush"] boolValue] ? 0 : 0.1f) * sinf((float)(self->_fakeFrame * 1600 + i) * 2 * (float)M_PI * 220 / 48000);
   CMBlockBufferCreateWithMemoryBlock(NULL, NULL, sizeof buf, NULL, NULL, 0, sizeof buf, kCMBlockBufferAssureMemoryNowFlag, &bb);
   CMBlockBufferReplaceDataBytes(buf, bb, 0, sizeof buf);
   CMAudioSampleBufferCreateReadyWithPacketDescriptions(NULL, bb, fmt, 1600, pts, NULL, &sb);
-  if (sb) { [self takeAudio:sb input:_mic last:&_lastMic]; CFRelease(sb); }
+  if (sb) { [self takeMic:sb]; CFRelease(sb); }
   if (bb) CFRelease(bb);
   if (fmt) CFRelease(fmt);
 }
@@ -404,7 +417,7 @@ static BOOL OverOwnWindow(CGPoint p) {
   _skipped = kCMTimeZero;
   _resumeAt = _lastVideo = _lastSys = _lastMic = _lastCam = kCMTimeInvalid;
   _writer = _camWriter = nil; _video = _sys = _mic = _cam = nil;
-  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0;
+  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0;
   if ([cfg[@"synthetic"] boolValue]) [self openFake]; else [self openStream];
 }
 
@@ -491,7 +504,8 @@ size_t bs_rec_status(uint8_t *out, size_t cap) {
       NSArray *names = @[@"idle", @"starting", @"recording", @"paused", @"stopping", @"done", @"failed"];
       RecState s = r->_state == RecRunning && r->_paused ? RecPaused : r->_state;
       d = @{@"state": names[s], @"seconds": @([r seconds]), @"error": r->_error, @"width": @(r->_w), @"height": @(r->_h),
-            @"camera": r->_camWriter ? @YES : @NO};
+            @"camera": r->_camWriter ? @YES : @NO,
+            @"mic": r->_mic ? @YES : @NO, @"heard": r->_heard ? @YES : @NO, @"quiet": @(MAX(0, [r seconds] - r->_loudAt))};
     });
     return BSOutJson(d, out, cap);
   }

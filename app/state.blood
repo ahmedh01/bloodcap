@@ -62,6 +62,9 @@ pub enum Msg {
     UseWindow { id: u64 }
     UseArea
     UseMic
+    /// Empty for the one macOS uses.
+    PickMic { id: str, name: str }
+    ListMics
     UseSystem
     UseCamera { id: str }
     AtPlayhead { on: bool }
@@ -115,6 +118,10 @@ pub struct Recording {
     /// Where the panel opens on screen. Dragging it does not change this.
     pub spot: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
     pub moving: bool = false
+    /// The microphone has been quiet for too long.
+    pub silent: bool = false
+    /// The chosen microphone, when it was not there and the one macOS uses stood in.
+    pub mic_gone: str = ""
     /// The pause and stop shortcuts are ours, so the panel can show them.
     pub keys: bool = false
 }
@@ -154,6 +161,15 @@ pub struct App {
     pub sheet: Sheet = .Closed
     pub sources: Option<Sources> = .None
     pub screen_ok: bool = true
+    /// Microphones connected now, and the name of the chosen one, which may not be.
+    pub mics: Mics = Mics {}
+    pub mic_name: str = ""
+    pub mic_list: bool = false
+    pub mic_blocked: bool = false
+    /// Listening to the microphone, how loud it is from 0 to 1, and when it last made a sound.
+    pub listening: bool = false
+    pub level: f64 = 0.0
+    pub loud_ns: u64 = 0
     pub cfg: RecConfig = RecConfig { dir: "" }
     /// Record part of a screen, chosen by dragging. `area` keeps the last one.
     pub use_area: bool = false
@@ -184,6 +200,19 @@ pub fn App.tell(mut a: App, text: str) {
     a.toast = text.clone()
     a.toast_until = a.now_ns + 4_500_000_000
 }
+
+/// Where a sound of this size goes on a meter: -60 dB and under is 0, the loudest is 1.
+pub fn loudness(peak: f64) -> f64 { if peak <= 0.001 { 0.0 } else { std.num.min<f64>(1.0 + std.f64.log10(peak) / 3.0, 1.0) } }
+
+/// Moves the meter: up at once, down gently.
+pub fn App.hear(mut a: App, peak: f64) {
+    let now = loudness(peak)
+    if peak > 0.0003 { a.loud_ns = a.now_ns }
+    a.level = std.num.max<f64>(now, a.level - 0.08)
+}
+
+/// The chosen microphone is not connected, so the one macOS uses stands in.
+pub fn App.mic_missing(a: App) -> bool { a.cfg.mic_id.len() > 0 && !a.mics.has(a.cfg.mic_id) }
 
 /// Remembers the current project for undo, unless this continues the last edit.
 pub fn App.remember(mut a: App, move before: Project, key: str) {
@@ -437,7 +466,9 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .UseWindow { id } => { a.cfg.window = id; a.cfg.display = 0; a.use_area = false }
         .UseArea => a.use_area = true
         .HideWindow => a.shown = false
-        .UseMic => a.cfg.mic = !a.cfg.mic
+        .UseMic => { a.cfg.mic = !a.cfg.mic; a.mic_list = false }
+        .PickMic { id, name } => { a.cfg.mic = true; a.cfg.mic_id = id.clone(); a.mic_name = name.clone(); a.mic_list = false }
+        .ListMics => a.mic_list = !a.mic_list
         .UseSystem => a.cfg.system = !a.cfg.system
         .UseCamera { id } => a.cfg.camera = id.clone()
         .AtPlayhead { on } => a.at_playhead = on

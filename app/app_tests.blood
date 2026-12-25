@@ -132,3 +132,40 @@ test "closing the window hides it" {
     a.on(.HideWindow)
     assert !a.shown && a.unsaved == false
 }
+
+test "a missing microphone falls back to the one macOS uses" {
+    let m = Mics { standard: "b", all: [Mic { id: "b", name: "Built in" }, Mic { id: "s", name: "Shure" }] }
+    assert m.used("") == "b" && m.used("s") == "s" && m.used("gone") == "b"
+    let a = an_app()?
+    a.mics = move m
+    assert !a.mic_missing()
+    a.on(.UseMic)
+    a.on(.PickMic { id: "s", name: "Shure" })
+    assert a.cfg.mic && a.cfg.mic_id == "s" && a.mic_name == "Shure" && !a.mic_missing()
+    a.mics.all = []
+    assert a.mic_missing()
+}
+
+test "a microphone that has worked gets longer before the warning" {
+    let s = RecStatus { state: "recording", seconds: 9.0, error: "", width: 0, height: 0, camera: false, mic: true, quiet: 6.0 }
+    assert s.silent()
+    s.heard = true
+    assert !s.silent()
+    s.quiet = 16.0
+    assert s.silent()
+    s.mic = false
+    assert !s.silent()
+}
+
+test "the level jumps up and falls gently" {
+    let a = an_app()?
+    a.now_ns = 7
+    a.hear(1.0)
+    assert close(a.level, 1.0) && a.loud_ns == 7
+    a.now_ns = 9
+    a.hear(0.0001)
+    assert a.level > 0.9 && a.loud_ns == 7
+    a.hear(0.0005) // a very quiet room: nothing on the meter, but not a dead microphone
+    assert a.loud_ns == 9
+    assert std.f64.abs(loudness(0.1) - 0.6667) < 0.001
+}

@@ -10,6 +10,11 @@ void     bs_perm_request(uint32_t kind);
 size_t   bs_sources(uint8_t *out, size_t cap); // JSON {displays, windows, cameras}; "" while still loading
 void     bs_sources_refresh(void);
 
+// Microphones
+size_t   bs_mics(uint8_t *out, size_t cap); // JSON {standard, all: [{id, name}]}; standard is the id macOS would use
+void     bs_mic_watch(const uint8_t *id, size_t n); // listen to this one for its level; an empty id stops
+double   bs_mic_level(void); // the loudest sound since the last call, 0 to 1, from the watch or the recording
+
 // Recorder
 int32_t  bs_rec_start(const uint8_t *json, size_t n);
 void     bs_rec_warm(const uint8_t *camera, size_t n); // turn the camera on ahead of bs_rec_start
@@ -17,7 +22,7 @@ void     bs_rec_cool(void);  // turn it off again if the recording never starts
 void     bs_rec_pause(void);
 void     bs_rec_resume(void);
 void     bs_rec_stop(void);
-size_t   bs_rec_status(uint8_t *out, size_t cap); // JSON {state, seconds, error, ...}
+size_t   bs_rec_status(uint8_t *out, size_t cap); // JSON {state, seconds, error, mic, heard, quiet, ...}
 
 // Media
 size_t   bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap);

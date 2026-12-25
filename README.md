@@ -27,6 +27,8 @@ Projects live in `~/Movies/BloodCap`.
 | Record from the menu bar | Click the drop: the screen, part of it, or a clip for the open project. It turns red while recording, and pauses and stops too |
 | Close the window | BloodCap stays in the menu bar. Click the Dock icon to bring the window back, Cmd-Q to quit |
 | Record part of the screen | Pick "Part of the screen", then drag a box. Lock it to 16:9, 9:16 or 1:1, or start from the last one. Return records, Escape goes back |
+| Choose a microphone | Click its name in the record sheet. The bar next to it shows how loud it is. If the one you chose is not connected, the Mac's own choice is used and BloodCap says so |
+| Notice a dead microphone | The recording panel says "No sound" after 5 seconds of nothing, or 15 once it has worked. The recording carries on |
 | Get back a recording after a crash | Open the project; it offers what was saved. Up to the last 5 seconds can be missing |
 | Pause and resume | The small panel at the right edge while recording. Drag it anywhere; it stays there next time |
 | Pause or stop from any app | Control-Option-Command-P pauses and resumes, Control-Option-Command-S stops. Only while recording |

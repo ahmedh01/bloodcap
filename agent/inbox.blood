@@ -8,6 +8,9 @@ pub struct Settings {
     /// Off until the user turns it on in the record sheet.
     pub agents_record: bool = false
     pub mic: bool = true
+    /// Empty for the one macOS uses. The name is for when it is not connected.
+    pub mic_id: str = ""
+    pub mic_name: str = ""
     pub system: bool = false
     pub camera: str = ""
     /// The part of the screen recorded last, offered again next time.

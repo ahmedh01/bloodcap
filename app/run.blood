@@ -16,6 +16,8 @@ priv struct Desk {
     last_load: u64 = 0
     /// What the menu bar was last given.
     menu: str = ""
+    /// The microphone being listened to for its level.
+    ear: str = ""
     hearing: Vec<str> = []
 }
 
@@ -139,7 +141,7 @@ priv fn panel_spot() -> ui.app.Point needs { Engine } {
 }
 
 priv fn App.keep_settings(a: App) needs { std.sys.Fs, std.sys.Env } {
-    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, system: a.cfg.system, camera: a.cfg.camera.clone(), area: a.area })
+    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, mic_id: a.cfg.mic_id.clone(), mic_name: a.mic_name.clone(), system: a.cfg.system, camera: a.cfg.camera.clone(), area: a.area })
 }
 
 priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Engine, std.sys.Host } fails { EditError } {
@@ -154,7 +156,9 @@ priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Eng
     a.playing = false
     a.sheet = .Closed
     let id = new_take_id(a.dir, a.p)
-    a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, spot: panel_spot(), keys: Engine.keys_on() == 1u32 })
+    a.mics = mics()
+    let mic_gone = if a.cfg.mic && a.mic_missing() { a.mic_name.clone() } else { "" }
+    a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, mic_gone, spot: panel_spot(), keys: Engine.keys_on() == 1u32 })
     if a.use_area { show_outline(a.area) }
     // Ask for the microphone and camera during the countdown, not over the recording.
     if a.cfg.mic && Engine.perm(1u32) == 0u32 { Engine.perm_request(1u32) }
@@ -185,6 +189,7 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     let s = rec_status()
     r.seconds = s.seconds
     r.paused = s.state == "paused"
+    r.silent = s.silent() && !r.paused
     if s.state == "failed" { a.tell(s.error); a.offer_leftover(); return }
     if s.state != "done" { a.rec = .Some(move r); return }
     if r.drop {
@@ -197,7 +202,30 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
         a.file_take(mut d, r.id, r.at)?
         .None
     } catch { e => .Some("${e.message} The recording is kept in ${r.dir}/takes/${r.id}.") }
+    let filed = bad.is_none()
     note_error(mut a, bad)
+    if filed && r.silent && !s.heard { a.tell("The microphone made no sound in that recording.") }
+    else if filed && r.mic_gone.len() > 0 { a.tell("${r.mic_gone} was not connected, so the Mac's own choice of microphone was used.") }
+}
+
+/// Listens to the microphone while somebody is choosing or counting down, for its level.
+priv fn App.tend_mic(mut a: App, mut d: Desk) needs { Engine } {
+    let counting = if a.rec is .Some(r) { !r.begun } else { false }
+    let recording = a.rec is .Some(_) && !counting
+    let want = ""
+    if a.cfg.mic && !a.cfg.synthetic && (counting || (a.rec is .None && a.sheet is .Record)) {
+        let allowed = Engine.perm(1u32)
+        a.mic_blocked = allowed == 2u32
+        if allowed == 1u32 { want = a.mics.used(a.cfg.mic_id) }
+    }
+    if want != d.ear {
+        Engine.mic_watch(want)
+        a.listening = want.len() > 0
+        a.loud_ns = a.now_ns
+        a.level = 0.0
+        d.ear = want
+    }
+    if a.listening || recording { a.hear(Engine.mic_level()) }
 }
 
 priv fn App.mark(mut a: App, stopping: bool, drop: bool, sure: bool) {
@@ -348,6 +376,8 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             if sheet is .Record {
                 a.screen_ok = Engine.perm(0u32) == 1u32
                 a.sources = .None
+                a.mics = mics()
+                a.mic_list = false
                 if a.screen_ok { Engine.sources_refresh() }
             }
         }
@@ -437,7 +467,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
         }
         if q.verb == "status" {
             if a.hearing.len() > 0 || d.hearing.len() > 0 { return Answer { ok: true, busy: true, text: "Transcribing." } }
-            if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.seconds)}." } else { "Recording, ${clock(r.seconds)} so far." } } }
+            if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.seconds)}." } else { "Recording, ${clock(r.seconds)} so far.${if r.silent { " The microphone is making no sound." } else { "" }}" } } }
             return Answer { ok: true, text: "Idle. ${a.toast}" }
         }
         if !a.agents_record { fail EditError { message: "The user has not allowed agents to record. They can turn on \"Let AI agents start and stop recordings\" in the record sheet." } }
@@ -497,6 +527,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
             if mine { a.shown = true }
         }
     }
+    a.tend_mic(mut d)
     if a.picking {
         if area_choice() is .Some(got) {
             a.picking = false
@@ -519,6 +550,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         for (id, q) in take_asks() { answer(id, a.serve(mut d, q)) }
         if a.now_ns >= a.last_edit_ns + SECOND / 3 { a.save() }
         a.watch()
+        if a.sheet is .Record && !a.cfg.synthetic { a.mics = mics() }
         let menu = std.json.encode<MenuLook>(a.menu())
         if menu != d.menu { Engine.menu_set(menu); d.menu = move menu }
     }
@@ -557,7 +589,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
             screen_share_private: true
         })
     }
-    sh.every("turn", std.time.millis(if hot { 8 } else if recording || a.picking { 80 } else { 200 }), .Tick)
+    sh.every("turn", std.time.millis(if hot { 8 } else if a.listening && !recording { 50 } else if recording || a.picking { 80 } else { 200 }), .Tick)
 }
 
 pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
@@ -568,6 +600,8 @@ priv fn App.start(mut a: App) needs { std.sys.Host } {
     let s = load_settings()
     a.agents_record = s.agents_record
     a.cfg.mic = s.mic
+    a.cfg.mic_id = s.mic_id.clone()
+    a.mic_name = s.mic_name.clone()
     a.cfg.system = s.system
     a.cfg.camera = s.camera.clone()
     a.area = s.area
@@ -589,7 +623,7 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
         if px != 0 {
             let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } }
         }
-        if px != 0 || busy(a, d) || a.rec is .Some(_) || a.exporting is .Some(_) { r.invalidate_all() }
+        if px != 0 || busy(a, d) || a.listening || a.rec is .Some(_) || a.exporting is .Some(_) { r.invalidate_all() }
     }
     if a.rec is .Some(rec) {
         // Quitting mid-recording still keeps the take.
@@ -627,6 +661,8 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                 windows: [Source { id: 7, name: "Safari", title: "Client dashboard, a page with quite a long title", w: 1400, h: 900 }, Source { id: 8, name: "Xcode", title: "main.blood", w: 1400, h: 900 }]
                 cameras: [Camera { id: "c", name: "FaceTime HD Camera" }], error: ""
             })
+            a.mics = Mics { standard: "b", all: [Mic { id: "b", name: "MacBook Air Microphone" }, Mic { id: "s", name: "Shure MV7" }] }
+            a.level = 0.6
         }
         if px != 0 { let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } } }
         r.invalidate_all()
@@ -647,10 +683,10 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => "record", 6 => "export", 8 => "hud", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.mic_list { "mics" } else { "record" }, 6 => "export", 8 => "hud", 9 => "recording", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", _ => ""
         }
         if picture.len() > 0 {
-            let win: Win = if picture == "hud" || picture == "paused" { .Hud } else { .Main }
+            let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else { .Main }
             let saved = false
             let _ = r.with_window(win) { mut w =>
                 let size = w.pixel_size()
@@ -667,7 +703,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             2 => { a.on(.Scrub { stage: .End, x: 420.0 }); a.on(.Pick { clip: a.p.clips[0].id }) }
             3 => if a.p.takes[0].zooms.len() > 0 { a.on(.PickZoom { id: a.p.takes[0].zooms[0].id }) }
             4 => { a.on(.AtPlayhead { on: true }); a.on(.Sheet { sheet: .Record }) }
-            5 => a.on(.Sheet { sheet: .Export })
+            5 => { if !a.mic_list { a.on(.ListMics); continue }; a.on(.Sheet { sheet: .Export }) }
             6 => { a.on(.Sheet { sheet: .Closed }); a.cfg.label = "Added in the app"; a.cfg.hue = 130; a.on(.Record) }
             7 => ()
             9 => a.on(.PauseRecord)

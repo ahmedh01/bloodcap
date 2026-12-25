@@ -6,6 +6,9 @@ pub extern service Engine {
     fn perm_request(kind: u32) = "bs_perm_request"
     fn sources(mut out: [u8]) -> u64 = "bs_sources"
     fn sources_refresh() = "bs_sources_refresh"
+    fn mics(mut out: [u8]) -> u64 = "bs_mics"
+    fn mic_watch(id: [u8]) = "bs_mic_watch"
+    fn mic_level() -> f64 = "bs_mic_level"
     fn rec_start(json: [u8]) -> i32 = "bs_rec_start"
     fn rec_warm(camera: [u8]) = "bs_rec_warm"
     fn rec_cool() = "bs_rec_cool"
@@ -63,22 +66,49 @@ pub struct RecConfig {
     pub window: u64 = 0
     pub area: Area = Area {}
     pub mic: bool = true
+    /// Empty for whichever one macOS uses.
+    pub mic_id: str = ""
     pub system: bool = false
     pub camera: str = ""
     /// Synthetic picture instead of the screen, for tests.
     pub synthetic: bool = false
+    /// Its microphone hears nothing.
+    pub hush: bool = false
     pub label: str = ""
     pub hue: u64 = 0
 }
 
 @derive(std.Json)
-pub struct RecStatus { pub state: str, pub seconds: f64, pub error: str, pub width: u64, pub height: u64, pub camera: bool }
+pub struct RecStatus { pub state: str, pub seconds: f64, pub error: str, pub width: u64, pub height: u64, pub camera: bool
+    pub mic: bool = false
+    /// The microphone has made a sound, and how many recorded seconds ago it last did.
+    pub heard: bool = false
+    pub quiet: f64 = 0.0
+}
+
+/// Worth a warning. People stop talking for a while, so one that has worked gets longer.
+pub fn RecStatus.silent(s: RecStatus) -> bool { s.mic && s.quiet >= (if s.heard { 15.0 } else { 5.0 }) }
 
 @derive(std.Json)
 pub struct Source { pub id: u64, pub name: str, pub title: str = "", pub w: u64, pub h: u64 }
 
 @derive(std.Json)
 pub struct Camera { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct Mic { pub id: str, pub name: str }
+
+/// `standard` is the one macOS uses.
+@derive(std.Json)
+pub struct Mics { pub standard: str = "", pub all: Vec<Mic> = [] }
+
+pub fn Mics.has(m: Mics, id: str) -> bool {
+    for x in m.all { if x.id == id { return true } }
+    false
+}
+
+/// The one that will be heard: the chosen one while it is connected, else the one macOS uses.
+pub fn Mics.used(m: Mics, id: str) -> str { if id.len() > 0 && m.has(id) { id.clone() } else { m.standard.clone() } }
 
 @derive(std.Json)
 pub struct Sources { pub displays: Vec<Source>, pub windows: Vec<Source>, pub cameras: Vec<Camera>, pub error: str }
@@ -97,6 +127,12 @@ pub fn rec_status() -> RecStatus needs { Engine } {
     let b = std.bytes.Bytes.zeroed(4096)
     let n = Engine.rec_status(mut b.slice_mut(0, 4096))
     std.json.decode<RecStatus>(to_text(mut b, n)) ?? RecStatus { state: "failed", seconds: 0.0, error: "The recorder did not answer.", width: 0, height: 0, camera: false }
+}
+
+pub fn mics() -> Mics needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(65536)
+    let n = Engine.mics(mut b.slice_mut(0, 65536))
+    std.json.decode<Mics>(to_text(mut b, n)) ?? Mics {}
 }
 
 /// `.None` while the system is still listing.

@@ -101,13 +101,40 @@ pub fn flip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) 
             v.decorative()
             say(mut v, "label", label, 12.5, ui.FACE_REGULAR, BONE)
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(ARTERY) } else { ink(LIFTED) }) })
-            v.row("track", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, style: track }) { mut v =>
-                v.spacer("before", .Fixed { pt: if on { 16.0 } else { 2.0 } }, .Fixed { pt: 1.0 })
-                let knob = v.style(ui.Style { corners: .Circle, bg: .Some(ink(BONE)) })
-                v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
-            }
+            switch_track(mut v, on)
         }
+    }
+}
+
+priv fn switch_track(mut v: ui.View<Msg>, on: bool) {
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { ink(ARTERY) } else { ink(LIFTED) }) })
+    v.row("track", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, style: track }) { mut v =>
+        v.spacer("before", .Fixed { pt: if on { 16.0 } else { 2.0 } }, .Fixed { pt: 1.0 })
+        let knob = v.style(ui.Style { corners: .Circle, bg: .Some(ink(BONE)) })
+        v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+    }
+}
+
+/// The switch alone, for a row that has more in it.
+pub fn small_switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+        v.button_box("hit", label, .Fill, .Fill, clear, move msg)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            switch_track(mut v, on)
+        }
+    }
+}
+
+/// How loud the microphone is, from 0 to 1.
+pub fn meter(mut v: ui.View<Msg>, key: str, level: f64, width: f32) {
+    let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(LIFTED)), clip_children: true })
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: rail }) { mut v =>
+        v.decorative()
+        let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(BRIGHT)) })
+        v.rect("fill", ui.Box { w: .Fixed { pt: width * ui.clamp01(level.to_f32()) }, h: .Fill, style: fill })
     }
 }
 

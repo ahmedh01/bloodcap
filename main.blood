@@ -53,6 +53,21 @@ priv fn record_until_killed(dir: str) needs { Engine, std.sys.Host } fails { Edi
     nap(60000)
 }
 
+/// Records with a microphone that hears nothing, and says when that is noticed. For scripts/check.sh.
+priv fn check_silence(dir: str) needs { Engine, std.sys.Host } fails { EditError } {
+    for hush in [true, false] {
+        if Engine.rec_start(std.json.encode<RecConfig>(RecConfig { dir: "$dir/hush-$hush", synthetic: true, hush })) != 0 { fail EditError { message: "The recorder is busy." } }
+        nap(4000)
+        if rec_status().silent() { fail EditError { message: "Warned about the microphone too early." } }
+        nap(2000)
+        let s = rec_status()
+        if s.silent() != hush || s.heard == hush { fail EditError { message: "hush $hush: silent ${s.silent()}, heard ${s.heard}, quiet ${s.quiet}" } }
+        Engine.rec_stop()
+        while rec_status().state == "stopping" { nap(30) }
+        if rec_status().silent() != hush { fail EditError { message: "The finished recording forgot whether its microphone was silent." } }
+    }
+}
+
 priv fn project_dir(name: str) -> str needs { std.sys.Env } {
     if name.contains("/") { name.clone() } else { "${root_dir()}/$name" }
 }
@@ -80,6 +95,7 @@ pub fn main() -> u8 {
             }
             if verb == "demo" && args.len() == 2 { std.sys.Stdio.eprintln(demo(args[1])?) }
             else if verb == "crash-check" && args.len() == 2 { record_until_killed(project_dir(args[1]))? }
+            else if verb == "silence-check" && args.len() == 2 { check_silence(args[1])? }
             else if verb == "list" { for n in list_projects() { std.sys.Stdio.eprintln(n) } }
             else if verb == "still" && args.len() == 4 {
                 let dir = project_dir(args[1])

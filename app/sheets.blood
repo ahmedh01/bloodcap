@@ -52,7 +52,7 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
         }
         heading(mut v, "h1", "What to record")
         if a.sources is .Some(s) {
-            v.scroll("list", ui.Box { h: .Fixed { pt: 150.0 }, gap: 6.0 }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fixed { pt: if a.mic_list { 62.0 } else { 150.0 } }, gap: 6.0 }) { mut v =>
                 for i in 0..s.displays.len() {
                     let d = s.displays[i]
                     pick_row(mut v, i, "display", d.name, "${d.w} x ${d.h}", !a.use_area && a.cfg.window == 0 && a.cfg.display == d.id, .UseDisplay { id: d.id })
@@ -72,7 +72,7 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
                 }
             }
         } else { say(mut v, "wait", "Looking for screens and windows...", 13.0, ui.FACE_REGULAR, MUTED) }
-        flip(mut v, "mic", "Microphone", a.cfg.mic, .UseMic)
+        mic_row(a, mut v)
         flip(mut v, "sys", "Sound from the Mac", a.cfg.system, .UseSystem)
         if a.p.clips.len() > 0 {
             heading(mut v, "h3", "Where it goes")
@@ -83,6 +83,31 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
         v.row("b", ui.Box { gap: 10.0 }) { mut v =>
             press(mut v, "go", if a.use_area { "rectangle.dashed" } else { "record.circle" }, if a.use_area { "Choose the area" } else { "Start recording" }, true, .Fill, 38.0, .Primary, .Record)
             press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
+        }
+    }
+}
+
+/// Which microphone, how loud it is, and whether to use it. The name opens the list.
+priv fn mic_row(a: App, mut v: ui.View<Msg>) {
+    v.row("mic", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        say(mut v, "label", "Microphone", 12.5, ui.FACE_REGULAR, BONE)
+        if a.cfg.mic {
+            let name = if a.cfg.mic_id.len() == 0 { "Same as the Mac" } else if a.mic_missing() { "${short_text(a.mic_name, 18)} (not connected)" } else { short_text(a.mic_name, 34) }
+            press(mut v, "name", if a.mic_list { "chevron.up" } else { "chevron.down" }, name, true, .Fill, 28.0, .Quiet, .ListMics)
+            if a.mic_blocked { say(mut v, "blocked", "Blocked by macOS", 12.0, ui.FACE_MEDIUM, BRIGHT) }
+            else if a.listening && a.now_ns > a.loud_ns + 5_000_000_000 { say(mut v, "silent", "No sound", 12.0, ui.FACE_MEDIUM, BRIGHT) }
+            else { meter(mut v, "level", a.level, 84.0) }
+        } else { v.spacer("gap", .Fill, .Fixed { pt: 1.0 }) }
+        small_switch(mut v, "on", "Microphone", a.cfg.mic, .UseMic)
+    }
+    if !a.mic_list { return }
+    v.scroll("mics", ui.Box { h: .Fixed { pt: 100.0 }, gap: 6.0 }) { mut v =>
+        let standard = ""
+        for m in a.mics.all { if m.id == a.mics.standard { standard = m.name.clone() } }
+        pick_row(mut v, 0, "mic", "Same as the Mac", short_text(standard, 34), a.cfg.mic_id.len() == 0, .PickMic { id: "", name: "" })
+        for i in 0..a.mics.all.len() {
+            let m = a.mics.all[i]
+            pick_row(mut v, 1 + i, "mic", short_text(m.name, 44), "", a.cfg.mic_id == m.id, .PickMic { id: m.id.clone(), name: m.name.clone() })
         }
     }
 }
@@ -156,14 +181,16 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
                 let bar = v.style(ui.Style { corners: .Capsule, bg: .Some(veil(BONE, if r.moving { 0.6 } else { 0.25 })) })
                 v.rect("grip", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 4.0 }, style: bar })
                 if r.begun {
-                    v.system_symbol("dot", if r.paused { "pause.circle.fill" } else { "drop.fill" }, 24.0, 19.0, 2u8, .Color { color: ink(if r.paused { MUTED } else { BRIGHT }) })
+                    v.system_symbol("dot", if r.silent { "mic.slash.fill" } else if r.paused { "pause.circle.fill" } else { "drop.fill" }, 24.0, 19.0, 2u8, .Color { color: ink(if r.paused { MUTED } else { BRIGHT }) })
                     say(mut v, "time", whole_clock(r.seconds), 13.0, ui.FACE_MONO, BONE)
-                    let note = if r.stopping { "Saving" } else if r.sure { "Delete?" } else if r.paused { "Paused" } else if r.by_agent { "Agent" } else { "" }
-                    if note.len() > 0 { say(mut v, "note", note, 10.0, ui.FACE_MEDIUM, if r.sure { BRIGHT } else { MUTED }) }
+                    let note = if r.stopping { "Saving" } else if r.sure { "Delete?" } else if r.paused { "Paused" } else if r.silent { "No sound" } else if r.by_agent { "Agent" } else { "" }
+                    if note.len() > 0 { say(mut v, "note", note, 10.0, ui.FACE_MEDIUM, if r.sure || r.silent { BRIGHT } else { MUTED }) }
+                    else if a.cfg.mic { meter(mut v, "level", a.level, 34.0) }
                 } else {
                     let left = if r.begin_ns > a.now_ns { (r.begin_ns - a.now_ns) / 1_000_000_000 + 1 } else { 0 }
                     say(mut v, "count", if left > 0 { "$left" } else { "..." }, 30.0, ui.FACE_BOLD, BONE)
-                    say(mut v, "soon", "Starting", 10.0, ui.FACE_MEDIUM, MUTED)
+                    say(mut v, "soon", if r.mic_gone.len() > 0 { "Mac's mic" } else { "Starting" }, 10.0, ui.FACE_MEDIUM, if r.mic_gone.len() > 0 { BRIGHT } else { MUTED })
+                    if a.cfg.mic { meter(mut v, "level", a.level, 34.0) }
                 }
             }
             if r.stopping { return }
