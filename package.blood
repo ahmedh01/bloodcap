@@ -11,7 +11,7 @@ Package {
     ffi: Ffi {
         symbols: ["bs_*"]
         macos: Link {
-            c_sources: ["native/area.m", "native/keys.m", "native/recorder.m", "native/render.m"]
+            c_sources: ["native/area.m", "native/keys.m", "native/menu.m", "native/recorder.m", "native/render.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc", "-Wno-deprecated-declarations"]
             frameworks: ["AppKit", "AVFoundation", "Carbon", "CoreAudio", "CoreGraphics", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "Foundation", "Metal", "QuartzCore", "ScreenCaptureKit", "Speech", "UniformTypeIdentifiers"]

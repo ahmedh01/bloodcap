@@ -42,6 +42,11 @@ pub extern service Engine {
     fn area_open(display: u32, x: f64, y: f64, w: f64, h: f64) = "bs_area_open"
     fn area_poll(mut out: [u8]) -> u64 = "bs_area_poll"
     fn area_outline(display: u32, x: f64, y: f64, w: f64, h: f64) = "bs_area_outline"
+    fn menu_open() = "bs_menu_open"
+    fn menu_set(json: [u8]) = "bs_menu_set"
+    fn menu_next() -> u32 = "bs_menu_next"
+    fn screen_here() -> u32 = "bs_screen_here"
+    fn front() = "bs_front"
     fn pump(seconds: f64) = "bs_pump"
 }
 

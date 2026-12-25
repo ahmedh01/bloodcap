@@ -14,6 +14,8 @@ priv struct Desk {
     next_poll: u64 = 0
     next_beat: u64 = 0
     last_load: u64 = 0
+    /// What the menu bar was last given.
+    menu: str = ""
     hearing: Vec<str> = []
 }
 
@@ -29,7 +31,10 @@ pub fn App.list(mut a: App) needs { std.sys.Fs, std.sys.Env } {
     let cards: Vec<Card> = []
     for n in list_projects() {
         let got: Option<Project> = try load("${root_dir()}/$n")
-        if move got is .Some(p) { cards.push(Card { folder: n.clone(), name: p.name.clone(), seconds: p.duration(), clips: p.clips.len() }) }
+        if move got is .Some(p) { 
+            let s: Option<std.sys.Stat> = try std.sys.Fs.stat("${root_dir()}/$n/project.json")
+            cards.push(Card { folder: n.clone(), name: p.name.clone(), seconds: p.duration(), clips: p.clips.len(), changed: if s is .Some(x) { x.modified.ns } else { 0 } })
+         }
     }
     a.cards = move cards
 }
@@ -263,6 +268,61 @@ priv fn App.tend_hearing(mut a: App, mut d: Desk) needs { Engine } {
     }
 }
 
+priv fn App.show_window(mut a: App) needs { Engine } {
+    a.shown = true
+    Engine.front()
+}
+
+/// Starts a recording chosen in the menu bar, in a new project or the open one.
+priv fn App.record_from_menu(mut a: App, mut d: Desk, way: u64, add: bool) needs { Engine, std.sys.Host } fails { EditError } {
+    if !add { a.perform(mut d, .Home)? }
+    a.at_playhead = false
+    if way == MENU_OPTIONS || (!a.cfg.synthetic && Engine.perm(0u32) != 1u32) {
+        a.show_window()
+        return a.perform(mut d, .Sheet { sheet: .Record })?
+    }
+    a.sheet = .Closed
+    a.use_area = way == MENU_AREA
+    if !a.use_area {
+        a.cfg.display = Engine.screen_here().to_u64()
+        a.cfg.window = 0
+    }
+    a.perform(mut d, .Record)?
+}
+
+priv fn App.menu_pick(mut a: App, mut d: Desk, id: u64) needs { Engine, std.sys.Host } fails { EditError } {
+    if id == MENU_QUIT { a.quitting = true; return }
+    if a.picking { return }
+    if a.rec is .Some(r) {
+        // What the menu showed may be a moment old.
+        if r.stopping { return }
+        let begun = r.begun
+        if id == MENU_PAUSE && begun { a.perform(mut d, .PauseRecord)? }
+        if id == MENU_STOP && begun { a.perform(mut d, .StopRecord)? }
+        if id == MENU_CANCEL && !begun { a.perform(mut d, .DropRecord)? }
+        return
+    }
+    match id {
+        MENU_MIC => { a.cfg.mic = !a.cfg.mic; a.keep_settings() }
+        MENU_SYSTEM => { a.cfg.system = !a.cfg.system; a.keep_settings() }
+        MENU_CAMERA => { a.cfg.camera = ""; a.keep_settings() }
+        MENU_SHOW => a.show_window()
+        _ => {
+            if id >= MENU_PROJECT {
+                if id - MENU_PROJECT >= a.cards.len() { return }
+                let name = a.cards[id - MENU_PROJECT].folder.clone()
+                a.save()
+                Engine.preview_pause()
+                a.playing = false
+                a.show_window()
+                a.perform(mut d, .Open { name })?
+            }
+            else if id > MENU_ADD && id <= MENU_ADD + MENU_OPTIONS { if a.dir.len() > 0 { a.record_from_menu(mut d, id - MENU_ADD, true)? } }
+            else if id >= MENU_SCREEN && id <= MENU_OPTIONS { a.record_from_menu(mut d, id, false)? }
+        }
+    }
+}
+
 /// Does one queued piece of work.
 priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sys.Host } fails { EditError } {
     match move m {
@@ -352,6 +412,10 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         }
         .CancelExport => { Engine.export_cancel(); a.exporting = .None; a.exported = "" }
         .Reveal => Engine.reveal(a.exported)
+        .Menu { id } => {
+            // The message is in the window, so a refusal opens it.
+            try { a.menu_pick(mut d, id)? } catch { e => { a.show_window(); fail e } }
+        }
         _ => ()
     }
 }
@@ -407,6 +471,8 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
 
 /// One turn of everything that is not drawing. Returns a new video frame, or 0.
 priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } {
+    let picked = Engine.menu_next().to_u64()
+    if picked != 0 { a.todo.push(.Menu { id: picked }) }
     // One press a turn, so a second press sees what the first one did.
     if a.rec is .Some(r) { if r.pressed(Engine.keys_next()) is .Some(m) { a.todo.push(move m) } }
     let work = std.mem.replace<Vec<Msg>>(mut a.todo, [])
@@ -422,8 +488,14 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         }
     }
     if a.rec is .Some(_) {
+        let mine = if a.rec is .Some(r) { !r.by_agent && !r.drop } else { false }
         a.tend_recording(mut d)
-        if a.rec is .None { Engine.keys_off(); show_outline(Area {}) }
+        if a.rec is .None {
+            Engine.keys_off()
+            show_outline(Area {})
+            a.list()
+            if mine { a.shown = true }
+        }
     }
     if a.picking {
         if area_choice() is .Some(got) {
@@ -447,6 +519,8 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         for (id, q) in take_asks() { answer(id, a.serve(mut d, q)) }
         if a.now_ns >= a.last_edit_ns + SECOND / 3 { a.save() }
         a.watch()
+        let menu = std.json.encode<MenuLook>(a.menu())
+        if menu != d.menu { Engine.menu_set(menu); d.menu = move menu }
     }
     if a.now_ns >= d.next_beat { d.next_beat = a.now_ns + SECOND; beat() }
     if a.dir.len() == 0 { return 0 }
@@ -473,9 +547,10 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
     let recording = a.rec is .Some(_)
     let title = if a.dir.len() == 0 { PRODUCT } else { "${a.p.name} - $PRODUCT" }
     sh.window_with(.Main, title, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: 980.0, h: 640.0 }), toolbar: .Unified {}, visible: !recording && !a.picking }
+        kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: 980.0, h: 640.0 }), toolbar: .Unified {}, visible: a.shown && !recording && !a.picking }
         capacity: 8192
     })
+    sh.on_close(.HideWindow)
     if a.rec is .Some(rec) {
         sh.window_with(.Hud, "$PRODUCT recording", ui.app.WindowSpec {
             kind: .OverlayHud { size: ui.app.Size { w: HUD_W, h: HUD_H }, origin: .Some(rec.spot) }
@@ -505,10 +580,12 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
     let a = App.new()
     let d = Desk {}
     a.start()
+    Engine.menu_open()
     while r.next(mut a, { a, mut sh => shell(a, mut sh, a.playing || a.stale || a.drag is .Some(_) || a.moving_panel()) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
         a.now_ns = r.now_ns()
         if r.window(.Main) is .Some(info) { a.width = info.w.to_f64() }
         let px = a.turn(mut d)
+        if a.quitting { r.request_quit() }
         if px != 0 {
             let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } }
         }

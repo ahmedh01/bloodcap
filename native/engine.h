@@ -61,4 +61,10 @@ uint32_t bs_keys_next(void); // the oldest press not yet handed over: 1 pause or
 void     bs_area_open(uint32_t display, double x, double y, double w, double h); // starts from this area if it fits
 size_t   bs_area_poll(uint8_t *out, size_t cap); // "" while choosing, else JSON {display, x, y, w, h}; w is 0 if cancelled
 void     bs_area_outline(uint32_t display, double x, double y, double w, double h); // a zero width takes it away
+// The icon in the menu bar
+void     bs_menu_open(void);
+void     bs_menu_set(const uint8_t *json, size_t n); // JSON {icon, busy, items: [{id, title, on, sub}]}
+uint32_t bs_menu_next(void);   // the oldest choice not yet handed over, 0 none. Cmd-Q and Dock clicks come here too
+uint32_t bs_screen_here(void); // the display the pointer is on
+void     bs_front(void);       // brings the open window to the front
 void     bs_pump(double seconds); // serves the main run loop when no window does

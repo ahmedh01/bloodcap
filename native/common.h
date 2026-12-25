@@ -6,6 +6,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "engine.h"
 
+BOOL BSOverMenuIcon(CGPoint p); // any thread
 extern _Atomic long BSOutlineWindow; // window number of the outline around a recorded area
 
 static inline NSString *BSStr(const uint8_t *p, size_t n) {

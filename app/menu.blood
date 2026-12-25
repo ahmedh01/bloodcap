@@ -1,0 +1,80 @@
+/// What the menu bar icon offers. The loop in `run.blood` does what is chosen.
+namespace studio
+
+// Recording into a new project; add ADD for the open one.
+pub const MENU_SCREEN: u64 = 1
+pub const MENU_AREA: u64 = 2
+pub const MENU_OPTIONS: u64 = 3
+pub const MENU_ADD: u64 = 10
+pub const MENU_MIC: u64 = 20
+pub const MENU_SYSTEM: u64 = 21
+pub const MENU_CAMERA: u64 = 22
+pub const MENU_PAUSE: u64 = 30
+pub const MENU_STOP: u64 = 31
+pub const MENU_CANCEL: u64 = 32
+// The same numbers as in native/menu.m, which sends them for a Dock click and Cmd-Q too.
+pub const MENU_SHOW: u64 = 40
+pub const MENU_QUIT: u64 = 41
+/// Add the project's place in `cards`.
+pub const MENU_PROJECT: u64 = 100
+
+/// With no id this is a heading, and with no title either, a line.
+@derive(std.Json)
+pub struct MenuItem { pub id: u64 = 0, pub title: str = "", pub on: bool = false, pub sub: str = "" }
+
+@derive(std.Json)
+pub struct MenuLook {
+    pub icon: str
+    /// Quitting has to wait for something: a recording, an export or an unsaved edit.
+    pub busy: bool
+    pub items: Vec<MenuItem>
+}
+
+/// Places in `cards` of the projects changed last, newest first.
+pub fn recent(cards: Vec<Card>, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    while out.len() < most && out.len() < cards.len() {
+        let best: Option<u64> = .None
+        for i in 0..cards.len() {
+            if out.contains(i) { continue }
+            if best is .Some(b) { if cards[i].changed <= cards[b].changed { continue } }
+            best = .Some(i)
+        }
+        if best is .Some(b) { out.push(b) }
+    }
+    out
+}
+
+priv fn ways_to_record(mut to: Vec<MenuItem>, add: u64, sub: str) {
+    to.push(MenuItem { id: MENU_SCREEN + add, title: "Record the Screen", sub: sub.clone() })
+    to.push(MenuItem { id: MENU_AREA + add, title: "Record Part of the Screen…", sub: sub.clone() })
+    to.push(MenuItem { id: MENU_OPTIONS + add, title: "Choose What to Record…", sub: sub.clone() })
+}
+
+pub fn App.menu(a: App) -> MenuLook {
+    let items: Vec<MenuItem> = []
+    let icon = "idle"
+    if a.rec is .Some(r) {
+        icon = if r.paused { "paused" } else { "recording" }
+        if r.stopping { items.push(MenuItem { title: "Saving the recording" }) }
+        else if r.begun {
+            items.push(MenuItem { id: MENU_STOP, title: "Stop Recording" })
+            items.push(MenuItem { id: MENU_PAUSE, title: if r.paused { "Resume" } else { "Pause" } })
+        }
+        else { items.push(MenuItem { id: MENU_CANCEL, title: "Cancel Recording" }) }
+    } else if !a.picking {
+        items.push(MenuItem { title: "New project" })
+        ways_to_record(mut items, 0, "")
+        if a.dir.len() > 0 { ways_to_record(mut items, MENU_ADD, "Add a Clip to ${a.p.name}") }
+        items.push(MenuItem {})
+        items.push(MenuItem { id: MENU_MIC, title: "Microphone", on: a.cfg.mic })
+        items.push(MenuItem { id: MENU_SYSTEM, title: "Sound from the Mac", on: a.cfg.system })
+        if a.cfg.camera.len() > 0 { items.push(MenuItem { id: MENU_CAMERA, title: "Camera", on: true }) }
+        items.push(MenuItem {})
+        for i in recent(a.cards, 8) { items.push(MenuItem { id: MENU_PROJECT + i, title: a.cards[i].name.clone(), sub: "Open Recent" }) }
+        items.push(MenuItem { id: MENU_SHOW, title: "Show $PRODUCT" })
+    }
+    if items.len() > 0 { items.push(MenuItem {}) }
+    items.push(MenuItem { id: MENU_QUIT, title: "Quit $PRODUCT" })
+    MenuLook { icon, busy: a.rec is .Some(_) || a.exporting is .Some(_) || a.unsaved, items: move items }
+}

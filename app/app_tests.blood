@@ -99,3 +99,36 @@ test "shortcuts do what the recording can do right now" {
     r.stopping = true
     assert r.pressed(1) is .None && r.pressed(2) is .None
 }
+
+priv fn menu_ids(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in a.menu().items { if m.id != 0 { out.push(m.id) } }
+    out
+}
+
+test "the menu offers what can be done right now" {
+    let a = an_app()?
+    let ids = menu_ids(a)
+    assert ids.contains(MENU_SCREEN) && !ids.contains(MENU_SCREEN + MENU_ADD) && !ids.contains(MENU_STOP)
+    a.dir = "/somewhere"
+    assert menu_ids(a).contains(MENU_SCREEN + MENU_ADD)
+    a.rec = .Some(Recording { id: "take-1", dir: "", at: .None, begin_ns: 0 })
+    assert menu_ids(a) == [MENU_CANCEL, MENU_QUIT]
+    a.rec = .Some(Recording { id: "take-1", dir: "", at: .None, begin_ns: 0, begun: true, paused: true })
+    assert menu_ids(a) == [MENU_STOP, MENU_PAUSE, MENU_QUIT] && a.menu().icon == "paused" && a.menu().busy
+    a.rec = .None
+    a.picking = true
+    assert menu_ids(a) == [MENU_QUIT] && !a.menu().busy
+}
+
+test "recent projects come newest first" {
+    let cards: Vec<Card> = []
+    for t in [5i64, 9, 7] { cards.push(Card { folder: "p$t", name: "p$t", seconds: 0.0, clips: 0, changed: t }) }
+    assert recent(cards, 2) == [1, 2] && recent(cards, 8) == [1, 2, 0]
+}
+
+test "closing the window hides it" {
+    let a = an_app()?
+    a.on(.HideWindow)
+    assert !a.shown && a.unsaved == false
+}

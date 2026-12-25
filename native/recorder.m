@@ -304,6 +304,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
 
 // Our panel is left out of the picture, so a click on it (pause, stop) must not look like a click there.
 static BOOL OverOwnWindow(CGPoint p) {
+  if (BSOverMenuIcon(p)) return YES; // macOS may draw the icon in a window that is not ours
   NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
   for (NSDictionary *w in all) {
     CGRect r;

@@ -8,8 +8,10 @@ recording, and add another clip to the timeline whenever you like: at the end or
 ## Build and open
 
 ```bash
-scripts/bundle.sh && open build/BloodCap.app
+scripts/install.sh && open /Applications/BloodCap.app
 ```
+
+To try a build without installing it, run `scripts/bundle.sh`, which makes `build/BloodCap.app`.
 
 Needs Blood 0.0.22 and the Xcode command line tools. macOS asks for Screen Recording the first time you
 record; turn it on, then quit and open BloodCap again. A rebuild signed ad hoc makes macOS ask again. To
@@ -22,6 +24,8 @@ Projects live in `~/Movies/BloodCap`.
 | Do | How |
 | --- | --- |
 | Record another clip | Record a clip, or Cmd-R. Choose the end or the playhead |
+| Record from the menu bar | Click the drop: the screen, part of it, or a clip for the open project. It turns red while recording, and pauses and stops too |
+| Close the window | BloodCap stays in the menu bar. Click the Dock icon to bring the window back, Cmd-Q to quit |
 | Record part of the screen | Pick "Part of the screen", then drag a box. Lock it to 16:9, 9:16 or 1:1, or start from the last one. Return records, Escape goes back |
 | Get back a recording after a crash | Open the project; it offers what was saved. Up to the last 5 seconds can be missing |
 | Pause and resume | The small panel at the right edge while recording. Drag it anywhere; it stays there next time |
@@ -36,7 +40,7 @@ Projects live in `~/Movies/BloodCap`.
 ## Agents
 
 ```bash
-claude mcp add bloodcap -- "$PWD/build/BloodCap.app/Contents/MacOS/bloodcap" mcp
+claude mcp add bloodcap -- /Applications/BloodCap.app/Contents/MacOS/bloodcap mcp
 ```
 
 Any MCP client that runs a command works the same way. Then ask things like "cut the pauses, zoom in where I

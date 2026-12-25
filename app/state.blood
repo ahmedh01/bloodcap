@@ -67,7 +67,11 @@ pub enum Msg {
     AtPlayhead { on: bool }
     AgentsRecord
     ExportSize { short: u64 }
+    /// Closing the window leaves the app in the menu bar.
+    HideWindow
     // handled by the loop
+    /// Something chosen in the menu bar, by its number in `menu.blood`.
+    Menu { id: u64 }
     Play
     SeekTo { t: f64 }
     Import
@@ -89,7 +93,7 @@ pub enum Msg {
 /// A gesture in progress. Edits are always redone from `before`, so dragging back undoes itself.
 pub struct Drag { pub before: Project, pub pps: f64, pub scrub: bool = false }
 
-pub struct Card { pub folder: str, pub name: str, pub seconds: f64, pub clips: u64 }
+pub struct Card { pub folder: str, pub name: str, pub seconds: f64, pub clips: u64, pub changed: i64 = 0 }
 
 /// A recording that never reached the timeline because the app closed while it ran.
 pub struct Leftover { pub id: str, pub seconds: f64, pub sure: bool = false }
@@ -169,6 +173,9 @@ pub struct App {
     pub unsaved: bool = false
     pub stale: bool = false
     pub todo: Vec<Msg> = []
+    /// Whether the main window is open. The app runs on in the menu bar without it.
+    pub shown: bool = true
+    pub quitting: bool = false
 }
 
 pub fn App.new() -> App { App { p: Project { name: "" } } }
@@ -429,6 +436,7 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .UseDisplay { id } => { a.cfg.display = id; a.cfg.window = 0; a.use_area = false }
         .UseWindow { id } => { a.cfg.window = id; a.cfg.display = 0; a.use_area = false }
         .UseArea => a.use_area = true
+        .HideWindow => a.shown = false
         .UseMic => a.cfg.mic = !a.cfg.mic
         .UseSystem => a.cfg.system = !a.cfg.system
         .UseCamera { id } => a.cfg.camera = id.clone()
