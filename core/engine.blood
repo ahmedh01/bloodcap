@@ -24,7 +24,9 @@ pub extern service Engine {
     fn preview_time() -> f64 = "bs_preview_time"
     fn preview_playing() -> u32 = "bs_preview_playing"
     fn preview_frame() -> u64 = "bs_preview_frame"
-    fn export_start(json: [u8], frames: [f32], out: [u8]) -> i32 = "bs_export_start"
+    fn export_add(json: [u8], frames: [f32], out: [u8], first: u32) -> i32 = "bs_export_add"
+    fn export_go() -> i32 = "bs_export_go"
+    fn export_done() -> u64 = "bs_export_done"
     fn export_progress() -> f64 = "bs_export_progress"
     fn export_error(mut out: [u8]) -> u64 = "bs_export_error"
     fn export_cancel() = "bs_export_cancel"
@@ -278,11 +280,22 @@ pub fn render_still(dir: str, p: Project, t: f64, max_side: u32, out: str) needs
     if Engine.still(plan, table, t, max_side, out) != 0 { fail EditError { message: "Could not render that frame." } }
 }
 
-pub fn start_export(dir: str, p: Project, short_side: u64, fps: u64, out: str) needs { Engine, std.sys.Fs } fails { EditError } {
-    if p.clips.len() == 0 { fail EditError { message: "The timeline is empty." } }
-    let plan = std.json.encode<Plan>(make_plan(p, dir, short_side, fps))
-    let table = motion_table(p, load_pointers(dir, p))
-    match Engine.export_start(plan, table, out) {
+/// One movie to make: how the project should look for it, and where it goes.
+pub struct Movie { pub p: Project, pub out: str }
+
+/// Renders movies one after another. Later edits do not change the ones still waiting.
+pub fn start_exports(dir: str, movies: Vec<Movie>, short_side: u64, fps: u64) needs { Engine, std.sys.Fs } fails { EditError } {
+    for i in 0..movies.len() {
+        let p = movies[i].p
+        if p.clips.len() == 0 { fail EditError { message: "The timeline is empty." } }
+        let plan = std.json.encode<Plan>(make_plan(p, dir, short_side, fps))
+        export_ok(Engine.export_add(plan, motion_table(p, load_pointers(dir, p)), movies[i].out, if i == 0 { 1u32 } else { 0u32 }))?
+    }
+    export_ok(Engine.export_go())?
+}
+
+priv fn export_ok(code: i32) needs { Engine } fails { EditError } {
+    match code {
         0 => ()
         -3 => fail EditError { message: "An export is already running." }
         _ => fail EditError { message: "Could not start the export. ${export_error()}" }

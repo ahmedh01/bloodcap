@@ -39,7 +39,7 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "get_transcript", about: "Read what is said, with timeline seconds for each word.", props: P.clone(), needed: "[\"project\"]", reads: true }
         Tool { name: "transcribe", about: "Turn speech into words on this Mac. Needs the BloodCap app open. Waits for the result.", props: P.clone(), needed: "[\"project\"]" }
         Tool { name: "cut_silence", about: "Cut long pauses and filler words like um. Needs a transcript.", props: "$P${num("max_pause", "Longest pause to keep, in seconds. Default 0.6")}${flag("fillers", "Also cut filler words. Default true")}", needed: "[\"project\"]" }
-        Tool { name: "export_video", about: "Render the project to an MP4 in its exports folder. Returns the path. Long videos keep rendering; call export_status then.", props: "$P${num("size", "Pixels on the short side: 720, 1080, 1440 or 2160. Default 1080")}", needed: "[\"project\"]" }
+        Tool { name: "export_video", about: "Render the project to MP4s in its exports folder, one for each shape. Returns the paths. Long videos keep rendering; call export_status then.", props: "$P${num("size", "Pixels on the short side: 720, 1080, 1440 or 2160. Default 1080")}${word("shapes", "One or more of 16:9, 9:16, 1:1 and 4:5, with commas between. Default: the project's own shape. The project is not changed")}${word("framing", "For tall and square shapes other than the project's own: fill (default) crops and follows the pointer, fit shows the whole picture")}", needed: "[\"project\"]" }
         Tool { name: "export_status", about: "Check on an export that was still running.", props: "", reads: true }
         Tool { name: "show_in_app", about: "Open a project in the BloodCap window so the user can see it.", props: P.clone(), needed: "[\"project\"]" }
         Tool { name: "list_screens", about: "List displays and windows that can be recorded. Needs the app open and the user's setting that lets agents record.", props: "", reads: true }
@@ -194,7 +194,9 @@ priv fn wait_for_app(seconds: u64) -> Answer needs { std.sys.Fs, std.sys.Env, st
 }
 
 /// Watches the export for a while. Clients give up on a silent call after about a minute.
-priv fn watch_export(out: str) -> Reply needs { Engine, std.sys.Clock } fails { EditError } {
+priv fn watch_export(outs: Vec<str>) -> Reply needs { Engine, std.sys.Clock } fails { EditError } {
+    let out = ""
+    for o in outs { out = if out.len() > 0 { "$out\n$o" } else { o.clone() } }
     let x = Engine.export_progress()
     for _ in 0..450u64 {
         if x < 0.0 || x == 2.0 { break }
@@ -203,7 +205,7 @@ priv fn watch_export(out: str) -> Reply needs { Engine, std.sys.Clock } fails { 
     }
     if x == 2.0 { return said(if out.len() > 0 { "Exported to $out" } else { "The export is finished." }) }
     if x == -2.0 { return said("Nothing is being exported.") }
-    if x < 0.0 { fail EditError { message: "The export failed. ${export_error()}" } }
+    if x < 0.0 { fail EditError { message: "The export failed. ${export_error()} Movies finished before that: ${Engine.export_done()}." } }
     said("Still exporting, ${percent(x)} done.${if out.len() > 0 { " It will be at $out" } else { "" }} Call export_status to check.")
 }
 
@@ -217,7 +219,7 @@ pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.
         return said(std.json.encode<Vec<ProjectView>>(all))
     }
     if name == "create_project" { return said("Created project ${folder_of(create(need_text(a, "name")?)?)}.") }
-    if name == "export_status" { return watch_export("")? }
+    if name == "export_status" { return watch_export([])? }
     if name == "list_screens" { return said(app_says(Ask { verb: "sources" })?.text) }
     if name == "record_status" { return said(app_says(Ask { verb: "status" })?.text) }
     if name == "record_pause" { return said(app_says(Ask { verb: "pause" })?.text) }
@@ -345,11 +347,15 @@ pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.
         let size = opt_num(a, "size")? ?? 1080.0
         if !(size >= 240.0 && size <= 2160.0) { fail EditError { message: "size must be 720, 1080, 1440 or 2160." } }
         let p = load(dir)?
-        let folder = "$dir/exports"
-        try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the exports folder: ${e.kind}" } }
-        let out = free_name(folder, p.name)
-        start_export(dir, p, size.to_u64(), 60, out)?
-        return watch_export(out)?
+        let framing = opt_text(a, "framing")? ?? "fill"
+        if framing != "fit" && framing != "fill" { fail EditError { message: "framing must be fit or fill." } }
+        let shapes: Vec<str> = []
+        for part in (opt_text(a, "shapes")? ?? p.style.aspect).split(",") {
+            let s = part.trim()
+            if !valid_aspect(s) { fail EditError { message: "shapes must be 16:9, 9:16, 1:1 or 4:5, with commas between." } }
+            if !shapes.contains(s) { shapes.push(s.clone()) }
+        }
+        return watch_export(export_shapes(dir, p, shapes, framing == "fill", size.to_u64())?)?
     }
     if name == "show_in_app" { return said(app_says(Ask { verb: "open", dir: dir.clone() })?.text) }
     if name == "record_start" {

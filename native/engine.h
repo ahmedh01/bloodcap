@@ -37,7 +37,10 @@ uint32_t bs_preview_playing(void);
 uint64_t bs_preview_frame(void); // CVPixelBufferRef when a new frame is ready, else 0
 
 // Render to files
-int32_t  bs_export_start(const uint8_t *json, size_t n, const float *frames, size_t count, const uint8_t *out, size_t out_n);
+// Queue one movie (first = 1 empties the queue), then start them all. -3 while some are running.
+int32_t  bs_export_add(const uint8_t *json, size_t n, const float *frames, size_t count, const uint8_t *out, size_t out_n, uint32_t first);
+int32_t  bs_export_go(void);
+size_t   bs_export_done(void); // how many are finished
 double   bs_export_progress(void); // 0..1 running, 2 done, -1 failed, -2 idle
 size_t   bs_export_error(uint8_t *out, size_t cap);
 void     bs_export_cancel(void);

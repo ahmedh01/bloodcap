@@ -114,9 +114,7 @@ priv fn draw_top(a: App, mut v: ui.View<Msg>) {
         icon(mut v, "redo", "arrow.uturn.forward", "Redo", false, .Redo)
         v.space()
         v.row("aspects", ui.Box { w: .Fixed { pt: 232.0 }, h: .Hug }) { mut v =>
-            choice(mut v, "aspect", ["16:9", "9:16", "1:1", "4:5"], aspect_ix(a.p.style.aspect)) { i =>
-                let names: Vec<str> = ["16:9", "9:16", "1:1", "4:5"]
-                Msg.Look { edit: .Aspect { name: names[i].clone() } }
+            choice(mut v, "aspect", aspects(), aspect_ix(a.p.style.aspect)) { i => Msg.Look { edit: .Aspect { name: aspects()[i].clone() } }
             }
         }
         v.space()

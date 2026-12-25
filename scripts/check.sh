@@ -33,5 +33,9 @@ echo "ok   a crashed recording is recovered with its clicks"
 [ -f "$(echo "$T"/trash/*-Spare-Project/project.json)" ] && [ ! -e "$T/for-ui/Spare-Project" ] && [ ! -e "$K/takes/take-4" ] || { echo "FAIL a recording and a project go to the Trash"; exit 1; }
 echo "ok   a recording and a project go to the Trash"
 near "$(dur "$T"/trash/*-take-4/screen.mov)" 2.5 1.3 "the next one records"
+size() { ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0:s=x "$1"; }
+W="$K/exports/Pause-Test-16x9.mp4"; V="$K/exports/Pause-Test-9x16.mp4"
+[ "$(size "$W") $(size "$V")" = "1920x1080 1080x1920" ] || { echo "FAIL two shapes export: $(size "$W") $(size "$V")"; exit 1; }
+near "$(dur "$V")" "$(dur "$W")" 0.05 "one export makes a wide and a tall movie"
 near "$(dur "$T/out.mp4")" 8.5 0.35 "both clips export as one movie"
 echo "files in $T"

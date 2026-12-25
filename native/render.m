@@ -435,45 +435,95 @@ uint64_t bs_preview_frame(void) {
 
 // ---- export and stills ----
 
+// Exports wait in a queue and run one after another, so several shapes never fight over the encoder.
+// The next one starts from the last one's callback, off the main thread, so all of this is locked.
+@interface BSJob : NSObject { @public BSPlan *plan; NSURL *url; } @end
+@implementation BSJob @end
 static AVAssetExportSession *g_export;
 static NSString *g_exportErr = @"";
-static _Atomic int g_exportState = 0; // 0 idle, 1 running, 2 done, 3 failed
+static NSMutableArray<BSJob *> *g_jobs;
+static size_t g_exportDone = 0;
+static int g_exportState = 0; // 0 idle, 1 running, 2 done, 3 failed
+static NSObject *ExportLock(void) { static NSObject *o; static dispatch_once_t once; dispatch_once(&once, ^{ o = [NSObject new]; }); return o; }
 
-int32_t bs_export_start(const uint8_t *json, size_t n, const float *fr, size_t count, const uint8_t *out, size_t outN) {
+int32_t bs_export_add(const uint8_t *json, size_t n, const float *fr, size_t count, const uint8_t *out, size_t outN, uint32_t first) {
   @autoreleasepool {
-    if (g_exportState == 1) return -3;
-    BSPlan *p = MakePlan(json, n, fr, count, 0);
-    if (!p || !p->clips.count) return -1;
-    AVMutableAudioMix *mix = nil; NSString *err = nil;
-    AVMutableComposition *c = BuildMedia(p, &mix, &err);
-    if (!c) { g_exportErr = err; return -2; }
-    NSURL *url = [NSURL fileURLWithPath:BSStr(out, outN)];
-    [NSFileManager.defaultManager createDirectoryAtURL:url.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-    AVAssetExportSession *x = [AVAssetExportSession exportSessionWithAsset:c presetName:AVAssetExportPresetHighestQuality];
-    int fps = [p->json[@"fps"] intValue] ?: 60;
-    x.videoComposition = BuildVideo(p, c, fps); x.audioMix = mix; x.shouldOptimizeForNetworkUse = YES;
-    x.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
-    g_export = x; g_exportErr = @""; g_exportState = 1;
+    @synchronized (ExportLock()) {
+      if (g_exportState == 1) return -3;
+      if (first || !g_jobs) g_jobs = [NSMutableArray new];
+      BSJob *job = [BSJob new];
+      job->plan = MakePlan(json, n, fr, count, 0); job->url = [NSURL fileURLWithPath:BSStr(out, outN)];
+      if (!job->plan || !job->plan->clips.count) return -1;
+      [g_jobs addObject:job];
+      return 0;
+    }
+  }
+}
+// Call with the lock held.
+static BOOL NextExport(void) {
+  BSJob *job = g_jobs[g_exportDone];
+  BSPlan *p = job->plan;
+  AVMutableAudioMix *mix = nil; NSString *err = nil;
+  AVMutableComposition *c = BuildMedia(p, &mix, &err);
+  if (!c) { g_exportErr = err; return NO; }
+  [NSFileManager.defaultManager createDirectoryAtURL:job->url.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+  [NSFileManager.defaultManager removeItemAtURL:job->url error:nil];
+  AVAssetExportSession *x = [AVAssetExportSession exportSessionWithAsset:c presetName:AVAssetExportPresetHighestQuality];
+  int fps = [p->json[@"fps"] intValue] ?: 60;
+  x.videoComposition = BuildVideo(p, c, fps); x.audioMix = mix; x.shouldOptimizeForNetworkUse = YES;
+  x.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
+  g_export = x;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    x.outputURL = url; x.outputFileType = AVFileTypeMPEG4;
-    [x exportAsynchronouslyWithCompletionHandler:^{
-      if (x.status == AVAssetExportSessionStatusCompleted) g_exportState = 2;
-      else { g_exportErr = x.status == AVAssetExportSessionStatusCancelled ? @"Export cancelled" : x.error.localizedDescription ?: @"Export failed"; g_exportState = 3; }
-    }];
+  x.outputURL = job->url; x.outputFileType = AVFileTypeMPEG4;
+  [x exportAsynchronouslyWithCompletionHandler:^{
+    @autoreleasepool {
+      @synchronized (ExportLock()) {
+        if (x.status == AVAssetExportSessionStatusCompleted) {
+          g_exportDone++;
+          if (g_exportDone == g_jobs.count) g_exportState = 2;
+          else if (!NextExport()) g_exportState = 3;
+        } else {
+          g_exportErr = x.status == AVAssetExportSessionStatusCancelled ? @"Export cancelled" : x.error.localizedDescription ?: @"Export failed";
+          g_exportState = 3;
+        }
+        if (g_exportState != 1) { g_export = nil; g_jobs = nil; }
+      }
+    }
+  }];
 #pragma clang diagnostic pop
-    return 0;
+  return YES;
+}
+int32_t bs_export_go(void) {
+  @autoreleasepool {
+    @synchronized (ExportLock()) {
+      if (g_exportState == 1) return -3;
+      if (!g_jobs.count) return -1;
+      g_exportDone = 0; g_exportErr = @"";
+      if (!NextExport()) { g_exportState = 3; g_jobs = nil; return -2; }
+      g_exportState = 1;
+      return 0;
+    }
   }
 }
 double bs_export_progress(void) {
+  @synchronized (ExportLock()) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-  switch (g_exportState) { case 1: return MIN(0.999, g_export.progress); case 2: return 2; case 3: return -1; default: return -2; }
+    switch (g_exportState) { case 1: return MIN(0.999, (g_exportDone + g_export.progress) / g_jobs.count); case 2: return 2; case 3: return -1; default: return -2; }
 #pragma clang diagnostic pop
+  }
 }
-size_t bs_export_error(uint8_t *out, size_t cap) { return BSOut(g_exportErr ?: @"", out, cap); }
-void bs_export_cancel(void) { [g_export cancelExport]; }
+size_t bs_export_done(void) { @synchronized (ExportLock()) { return g_exportDone; } }
+size_t bs_export_error(uint8_t *out, size_t cap) { @synchronized (ExportLock()) { return BSOut(g_exportErr ?: @"", out, cap); } }
+void bs_export_cancel(void) {
+  @synchronized (ExportLock()) {
+    if (g_exportState != 1) return;
+    g_exportErr = @"Export cancelled";
+    [g_jobs removeObjectsInRange:NSMakeRange(g_exportDone + 1, g_jobs.count - g_exportDone - 1)];
+    [g_export cancelExport];
+  }
+}
 
 int32_t bs_still(const uint8_t *json, size_t n, const float *fr, size_t count, double t, uint32_t maxSide, const uint8_t *out, size_t outN) {
   @autoreleasepool {

@@ -468,6 +468,18 @@ pub fn Project.tighten(mut p: Project, max_pause: f64, fillers: bool) -> f64 fai
 
 pub fn valid_aspect(a: str) -> bool { a == "16:9" || a == "9:16" || a == "1:1" || a == "4:5" }
 
+pub fn aspects() -> Vec<str> { ["16:9", "9:16", "1:1", "4:5"] }
+
+/// The project as another shape. Its own shape keeps its own framing. A wide picture would be tiny in
+/// a tall or square frame, so with `fill` those are filled and follow the pointer.
+pub fn Project.in_shape(p: Project, aspect: str, fill: bool) -> Project {
+    let q = p.clone()
+    if aspect == p.style.aspect { return q }
+    q.style.aspect = aspect.clone()
+    q.style.framing = if fill && aspect != "16:9" { "fill" } else { "fit" }
+    q
+}
+
 /// Export size in pixels for an aspect, with `short` pixels on the shorter side.
 pub fn canvas_size(aspect: str, short: u64) -> (u64, u64) {
     let even = short / 2 * 2

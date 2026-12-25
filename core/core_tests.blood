@@ -229,3 +229,14 @@ test "a recording in use cannot be dropped" {
     p.drop_take("a")?
     assert p.takes.len() == 1 && p.takes[0].id == "b" && p.clips.len() == 1
 }
+
+test "another shape fills only tall and square frames, and the project's own shape is left alone" {
+    let p = two_takes()?
+    assert p.in_shape("16:9", true) == p
+    assert p.in_shape("9:16", true).style.framing == "fill" && p.in_shape("9:16", false).style.framing == "fit"
+    p.style.aspect = "9:16"
+    p.style.framing = "fill"
+    assert p.in_shape("9:16", false) == p
+    let wide = p.in_shape("16:9", true)
+    assert wide.style.framing == "fit" && wide.style.aspect == "16:9" && wide.clips == p.clips
+}

@@ -73,7 +73,7 @@ priv fn project_dir(name: str) -> str needs { std.sys.Env } {
 }
 
 priv fn export_now(dir: str, out: str, size: u64) needs { Engine, std.sys.Host } fails { EditError } {
-    start_export(dir, load(dir)?, size, 60, out)?
+    start_exports(dir, [Movie { p: load(dir)?, out: out.clone() }], size, 60)?
     loop {
         let x = Engine.export_progress()
         if x == 2.0 { break }

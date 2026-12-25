@@ -70,6 +70,9 @@ pub enum Msg {
     AtPlayhead { on: bool }
     AgentsRecord
     ExportSize { short: u64 }
+    /// Export this shape too, or not.
+    ExportShape { aspect: str }
+    ExportFill { on: bool }
     /// Closing the window leaves the app in the menu bar.
     HideWindow
     // handled by the loop
@@ -196,6 +199,11 @@ pub struct App {
     pub strays: Vec<Spare> = []
     pub doom: Option<Doom> = .None
     pub short: u64 = 1080
+    /// What the next export makes, and how it frames tall and square shapes the editor is not showing.
+    pub shapes: Vec<str> = []
+    pub shape_fill: bool = true
+    /// How many movies the running export makes. `exported` is the first.
+    pub movies: u64 = 0
     pub exporting: Option<f64> = .None
     pub exported: str = ""
     pub hearing: str = ""
@@ -519,6 +527,12 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .UseCamera { id } => a.cfg.camera = id.clone()
         .AtPlayhead { on } => a.at_playhead = on
         .ExportSize { short } => a.short = short
+        .ExportShape { aspect } => {
+            let next: Vec<str> = []
+            for s in aspects() { if a.shapes.contains(s) != (s == aspect) { next.push(s.clone()) } }
+            if next.len() > 0 { a.shapes = move next } // there is always one left
+        }
+        .ExportFill { on } => a.shape_fill = on
         other => a.todo.push(move other)
     }
 }

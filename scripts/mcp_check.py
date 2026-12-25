@@ -61,6 +61,12 @@ want = timeline()["seconds"]
 tool("import_video", project=pid, path=out.split("to ", 1)[1])
 got = timeline()["takes"][-1]
 assert abs(got["seconds"] - want) < 0.1 and (got["width"], got["height"]) == (720, 1280), got
+# Several shapes in one go, without changing the project.
+tool("export_video", bad=True, project=pid, shapes="16:9,3:2")
+style = timeline()["style"]
+outs = tool("export_video", project=pid, size=240, shapes="16:9, 1:1")["text"].split("to ", 1)[1].split("\n")
+assert [o.rsplit("-", 1)[1] for o in outs] == ["16x9.mp4", "1x1.mp4"] and all(os.path.getsize(o) > 5000 for o in outs), outs
+assert timeline()["style"] == style
 p.stdin.close()
 assert p.wait(10) == 0
 print(f"ok   an agent edited and exported with {len(listed)} tools")

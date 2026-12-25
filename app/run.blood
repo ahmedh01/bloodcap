@@ -301,8 +301,8 @@ priv fn App.import(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } fails
     a.settle()
 }
 
-priv fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } {
-    let base = "$dir/${slug(name)}"
+priv fn free_name(dir: str, name: str, tag: str) -> str needs { std.sys.Fs } {
+    let base = "$dir/${slug(name)}$tag"
     let out = "$base.mp4"
     let n: u64 = 2
     while std.sys.Fs.exists(out) ?? false {
@@ -310,6 +310,30 @@ priv fn free_name(dir: str, name: str) -> str needs { std.sys.Fs } {
         n += 1
     }
     out
+}
+
+/// An export that did not make everything. What it did finish is kept.
+priv fn App.export_ended(mut a: App, why: str) needs { Engine } {
+    let done = Engine.export_done()
+    a.exporting = .None
+    if done == 0 { a.exported = "" }
+    a.tell(if done > 0 { "$why $done of ${a.movies} movies were finished." } else { why.clone() })
+}
+
+/// Exports the project once for each shape and says where the movies go. With more than one, the shape
+/// is in the name.
+pub fn export_shapes(dir: str, p: Project, shapes: Vec<str>, fill: bool, short: u64) -> Vec<str> needs { Engine, std.sys.Fs } fails { EditError } {
+    let folder = "$dir/exports"
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the exports folder: ${e.kind}" } }
+    let movies: Vec<Movie> = []
+    let outs: Vec<str> = []
+    for s in shapes {
+        let out = free_name(folder, p.name, if shapes.len() > 1 { "-${s.replace(":", "x")}" } else { "" })
+        outs.push(out.clone())
+        movies.push(Movie { p: p.in_shape(s, fill), out })
+    }
+    start_exports(dir, movies, short, 60)?
+    outs
 }
 
 /// Queues every take on the timeline that has sound, or only those with no words yet.
@@ -425,6 +449,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             if a.rec is .Some(_) { return }
             if sheet is .Export && a.p.clips.len() == 0 { fail EditError { message: "Record something first." } }
             a.sheet = sheet
+            if sheet is .Export { a.shapes = [a.p.style.aspect.clone()] }
             if sheet is .Record {
                 a.screen_ok = Engine.perm(0u32) == 1u32
                 a.sources = .None
@@ -514,15 +539,13 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         .Transcribe { again } => if a.hearing.len() == 0 && d.hearing.len() == 0 { a.listen(mut d, again) }
         .Export => {
             a.save()
-            let folder = "${a.dir}/exports"
-            try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the exports folder: ${e.kind}" } }
-            let out = free_name(folder, a.p.name)
-            start_export(a.dir, a.p, a.short, 60, out)?
-            a.exported = move out
+            let outs = export_shapes(a.dir, a.p, a.shapes, a.shape_fill, a.short)?
+            a.exported = outs[0].clone()
+            a.movies = outs.len()
             a.exporting = .Some(0.0)
             a.sheet = .Closed
         }
-        .CancelExport => { Engine.export_cancel(); a.exporting = .None; a.exported = "" }
+        .CancelExport => { Engine.export_cancel(); a.export_ended("Export stopped.") }
         .Reveal => Engine.reveal(a.exported)
         .Menu { id } => {
             // The message is in the window, so a refusal opens it.
@@ -623,8 +646,8 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
     a.tend_hearing(mut d)
     if a.exporting is .Some(_) {
         let x = Engine.export_progress()
-        if x == 2.0 { a.exporting = .None; a.tell("Exported to ${a.exported}") }
-        else if x < 0.0 { a.exporting = .None; a.exported = ""; a.tell(if x == -1.0 { export_error() } else { "Export stopped." }) }
+        if x == 2.0 { a.exporting = .None; a.tell(if a.movies > 1 { "Exported ${a.movies} movies to ${a.dir}/exports" } else { "Exported to ${a.exported}" }) }
+        else if x < 0.0 { a.export_ended(if x == -1.0 { export_error() } else { "Export stopped." }) }
         else { a.exporting = .Some(x) }
     }
     if a.now_ns >= d.next_poll {
@@ -752,7 +775,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         if px != 0 { let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } } }
         r.invalidate_all()
         Engine.pump(0.008)
-        if a.now_ns - begun > 60 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
+        if a.now_ns - begun > 75 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
         if a.now_ns - since < (if step > 15 { SECOND * 3 / 5 } else { SECOND * 6 / 5 }) { continue }
         since = a.now_ns
         if step == 1 && a.leftover is .Some(l) {
@@ -768,7 +791,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.mic_list { "mics" } else { "record" }, 6 => "export", 8 => "hud", 9 => "recording", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else { "" }, 8 => "hud", 9 => "recording", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else { .Main }
@@ -788,8 +811,15 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             2 => { a.on(.Scrub { stage: .End, x: 420.0 }); a.on(.Pick { clip: a.p.clips[0].id }) }
             3 => if a.p.takes[0].zooms.len() > 0 { a.on(.PickZoom { id: a.p.takes[0].zooms[0].id }) }
             4 => { a.on(.AtPlayhead { on: true }); a.on(.Sheet { sheet: .Record }) }
-            5 => { if !a.mic_list { a.on(.ListMics); continue }; a.on(.Sheet { sheet: .Export }) }
-            6 => { a.on(.Sheet { sheet: .Closed }); a.cfg.label = "Added in the app"; a.cfg.hue = 130; a.on(.Record) }
+            5 => {
+                if a.sheet is .Record { a.on(if a.mic_list { .Sheet { sheet: .Export } } else { .ListMics }); continue }
+                a.on(.ExportShape { aspect: "9:16" })
+            }
+            6 => {
+                if a.sheet is .Export { a.on(.Export); continue }
+                if a.exporting is .Some(_) { continue }
+                if a.movies != 2 || !a.toast.starts_with("Exported 2") { std.sys.Stdio.eprintln("ui-check: two shapes were not exported: ${a.toast}"); return 1 }
+                a.cfg.label = "Added in the app"; a.cfg.hue = 130; a.on(.Record) }
             7 => ()
             9 => a.on(.PauseRecord)
             10 => a.on(.PauseRecord)
