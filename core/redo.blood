@@ -108,6 +108,21 @@ pub fn take_back(skips: Vec<Skip>, loud: Vec<f32>, now: f64) -> Vec<Skip> {
     out
 }
 
+/// Leaves out everything after `kept` seconds of what `before` keeps, up to `now`. For choosing the spot by hand.
+pub fn cut_after(before: Vec<Skip>, kept: f64, now: f64) -> Vec<Skip> {
+    let out: Vec<Skip> = []
+    // From timeline seconds to recorded ones. Right at an earlier cut, that cut grows instead of leaving a sliver.
+    let t = std.num.max<f64>(kept, 0.0)
+    for s in before {
+        if t < s.from + MIN_CLIP { if t > s.from { t = s.from }; break }
+        t += s.to - s.from
+        out.push(s)
+    }
+    t = std.num.min<f64>(t, now)
+    out.push(Skip { from: if t < MIN_CLIP { 0.0 } else { t }, to: now + SETTLE })
+    out
+}
+
 /// How long the timeline will be, `now` seconds into the recording.
 pub fn kept_seconds(skips: Vec<Skip>, now: f64) -> f64 {
     let out = now

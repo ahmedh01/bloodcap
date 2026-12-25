@@ -251,7 +251,7 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
 }
 
 pub const CARD_W: f32 = 340.0
-pub const CARD_H: f32 = 502.0
+pub const CARD_H: f32 = 510.0
 priv const SHOT_W: f32 = 308.0
 priv const SHOT_H: f32 = 192.0
 
@@ -261,15 +261,14 @@ pub fn draw_card(a: App, mut v: ui.View<Msg>) {
     if !r.went_back() { return }
     let from_start = r.kept() < MIN_CLIP
     let going = r.rewind_ns != 0
-    let secs = std.num.max<f64>(r.lost() + 0.5, 1.0).to_u64()
     let st = v.style(ui.Style { bg: .Some(ink(NIGHT)), radius: 20.0, border_w: 1.0, border: .Some(veil(BRIGHT, if going { 1.0 } else { 0.45 })) })
     v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st, pad: ui.Insets.all(16.0) }) { mut v =>
-        say(mut v, "title", if going { "Rewinding  ${whole_clock(r.clock_at(a.now_ns))}" } else if from_start { "Back to the start" } else { "Back to ${whole_clock(r.kept())}" }, 20.0, ui.FACE_BOLD, if going { BRIGHT } else { BONE })
-        say(mut v, "lost", if secs == 1 { "The last second is left out." } else { "The last $secs seconds are left out." }, 13.0, ui.FACE_REGULAR, MUTED)
+        say(mut v, "title", if going { "Rewinding  ${whole_clock(r.clock_at(a.now_ns))}" } else if from_start { "Back to the start" } else { "Back to ${if r.tuned { clock(r.kept()) } else { whole_clock(r.kept()) }}" }, 20.0, ui.FACE_BOLD, if going { BRIGHT } else { BONE })
+        say(mut v, "lost", lost_text(r), 13.0, ui.FACE_REGULAR, MUTED)
         draw_shot(r, a.now_ns, going, mut v)
         draw_strip(r, a.now_ns, mut v)
         if r.sound && !going { press(mut v, "hear", if r.playing { "speaker.wave.2.fill" } else { "play.fill" }, if r.playing { "Playing what you kept" } else { "Hear it again" }, true, .Fill, 34.0, if r.playing { .On } else { .Quiet }, .HearAgain) }
-        if !going { say(mut v, "next", if from_start { "Set up the screen, then start again." } else { "Make the screen look like this, then carry on." }, 12.5, ui.FACE_REGULAR, BONE) }
+        if !going { say(mut v, "next", if r.seeking { "Let go to hear what you keep." } else if from_start { "Set up the screen, then start again." } else { "Make the screen look like this, then carry on." }, 12.5, ui.FACE_REGULAR, BONE) }
         v.space()
         v.row("ways", ui.Box { gap: 8.0 }) { mut v =>
             if !from_start { press(mut v, "further", "gobackward", "Go back further", true, .Fill, 34.0, .Quiet, .RedoThat) }
@@ -311,27 +310,46 @@ priv fn draw_shot(r: Recording, now_ns: u64, going: bool, mut v: ui.View<Msg>) {
 }
 
 /// A piece of the timeline ending where the recording was: what is kept, and in red what is left out.
+/// Dragging it moves the cut.
 priv fn draw_strip(r: Recording, now_ns: u64, mut v: ui.View<Msg>) {
-    let end = r.kept() + r.lost()
-    let start = std.num.max<f64>(r.kept() - std.num.max<f64>(r.lost(), 4.0), 0.0)
-    let at = std.num.clamp<f64>((r.clock_at(now_ns) - start) / std.num.max<f64>(end - start, 0.1), 0.0, 1.0).to_f32()
-    let room = SHOT_W - 4.0
-    v.col("strip", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 3.0 }) { mut v =>
-        v.decorative()
-        v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }) { mut v =>
-            let kept = v.style(ui.Style { bg: .Some(veil(BONE, 0.75)), radius: 2.0 })
-            v.rect("kept", ui.Box { w: .Fixed { pt: room * at }, h: .Fixed { pt: 8.0 }, style: kept })
-            let head = v.style(ui.Style { bg: .Some(ink(BRIGHT)), radius: 2.0 })
-            v.rect("head", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: head })
-            let out = v.style(ui.Style { bg: .Some(veil(ARTERY, 0.38)), radius: 2.0 })
-            v.rect("out", ui.Box { w: .Fixed { pt: room * (1.0 - at) }, h: .Fixed { pt: 8.0 }, style: out })
+    let long = std.num.max<f64>(r.bar_to() - r.bar_from, 0.1)
+    let at = std.num.clamp<f64>((r.clock_at(now_ns) - r.bar_from) / long, 0.0, 1.0).to_f32()
+    let knob_w = if r.seeking { 16.0f32 } else { 12.0f32 }
+    let room = SHOT_W - knob_w
+    v.col("strip", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 2.0 }) { mut v =>
+        v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }) { mut v =>
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(veil(BONE, 0.06)), radius: 5.0, font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+            v.button_box("hit", "Drag to choose where to go back to", .Fill, .Fill, clear, .Tick)
+            // The middle of the knob follows the mouse.
+            v.on_drag { ev => Option<Msg>.Some(.SeekCut { stage: ev.kind, ratio: ((ev.ratio_x() * SHOT_W - 6.0) / (SHOT_W - 12.0)).to_f64() }) }
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                let kept = v.style(ui.Style { bg: .Some(veil(BONE, 0.75)), radius: 3.0 })
+                v.rect("kept", ui.Box { w: .Fixed { pt: room * at }, h: .Fixed { pt: 8.0 }, style: kept })
+                let knob = v.style(ui.Style { bg: .Some(ink(if r.seeking { 0xffffffu32 } else { BRIGHT })), radius: 5.0, border_w: 2.0, border: .Some(ink(BONE)) })
+                v.rect("head", ui.Box { w: .Fixed { pt: knob_w }, h: .Fixed { pt: 22.0 }, style: knob })
+                let out = v.style(ui.Style { bg: .Some(veil(ARTERY, 0.38)), radius: 3.0 })
+                v.rect("out", ui.Box { w: .Fixed { pt: room * (1.0 - at) }, h: .Fixed { pt: 8.0 }, style: out })
+            }
         }
         v.row("names", ui.Box { w: .Fill }) { mut v =>
+            v.decorative()
             if r.kept() >= MIN_CLIP { say(mut v, "kept", "Kept", 10.0, ui.FACE_MEDIUM, MUTED) }
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
             say(mut v, "out", "Left out", 10.0, ui.FACE_MEDIUM, BRIGHT)
         }
     }
+}
+
+priv fn lost_text(r: Recording) -> str {
+    let lost = r.lost()
+    if lost < 0.05 { return "Nothing is left out." }
+    if r.tuned {
+        let tenths = std.f64.round(lost * 10.0).to_u64()
+        return "The last ${tenths / 10}.${tenths % 10} seconds are left out."
+    }
+    let secs = std.num.max<f64>(lost + 0.5, 1.0).to_u64()
+    if secs == 1 { "The last second is left out." } else { "The last $secs seconds are left out." }
 }
 
 /// `m:ss`

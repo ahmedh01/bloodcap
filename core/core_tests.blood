@@ -368,3 +368,17 @@ test "skipped seconds leave the timeline and stay in the recording" {
     q.leave_out(all, [Skip { from: 0.0, to: 4.05 }])?
     assert q.clips.len() == 0 && q.takes.len() == 1
 }
+
+test "a spot chosen by hand is a second of the timeline" {
+    let one = cut_after([], 7.3, 20.0)
+    assert one.len() == 1 && close(one[0].from, 7.3) && close(kept_seconds(one, 20.0), 7.3)
+    // Recorded seconds 5 to 9 are out already, so 7 on the timeline is 11 in the recording.
+    let before: Vec<Skip> = [Skip { from: 5.0, to: 9.0 }]
+    let two = cut_after(before, 7.0, 20.0)
+    assert two.len() == 2 && close(two[1].from, 11.0) && close(kept_seconds(two, 20.0), 7.0)
+    let past = cut_after(before, 3.0, 20.0)
+    assert past.len() == 1 && close(past[0].from, 3.0) && close(kept_seconds(past, 20.0), 3.0)
+    let edge = cut_after(before, 5.05, 20.0)
+    assert edge.len() == 1 && close(edge[0].from, 5.0)
+    assert close(kept_seconds(cut_after(before, 16.0, 20.0), 20.0), 16.0) && close(cut_after([], 0.04, 20.0)[0].from, 0.0)
+}

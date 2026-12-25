@@ -252,6 +252,10 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     r.silent = s.silent() && !r.paused
     r.playing = Engine.replay_playing() == 1u32
     if r.playing && !r.went_back() { Engine.replay_stop() }
+    if r.seeking {
+        if r.playing { Engine.replay_stop(); r.playing = false }
+        r.picture = Engine.replay_picture(r.landing(), 0.0)
+    }
     if r.rewind_ns != 0 {
         let there = r.rewound(a.now_ns) >= 1.0
         r.picture = Engine.replay_picture(r.showing(a.now_ns), r.slide(a.now_ns))
@@ -301,6 +305,7 @@ priv fn App.tend_mic(mut a: App, mut d: Desk) needs { Engine } {
 
 /// Pauses, and leaves what was just said off the timeline. Again before carrying on goes further back.
 priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError } {
+    a.end_seek()?
     let .Some(now) = a.rec else { return }
     if !now.begun || now.stopping { return }
     Engine.rec_pause()
@@ -318,10 +323,27 @@ priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
     let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
     if move held is .Some(r) {
         let before = if first { r.skips.clone() } else { r.before.clone() }
-        a.rec = .Some(Recording { skips: move skips, before: move before, card, picture, rewind_from, rewind_ns: if calm { 0 } else { a.now_ns }, playing: false, shape: ui.Size { w: std.num.max<f32>(s.width.to_f32(), 1.0), h: std.num.max<f32>(s.height.to_f32(), 1.0) }, paused: true, sure: false, seconds: s.seconds, ..r })
+        let next = Recording { skips: move skips, before: move before, card, picture, rewind_from, rewind_ns: if calm { 0 } else { a.now_ns }, playing: false, shape: ui.Size { w: std.num.max<f32>(s.width.to_f32(), 1.0), h: std.num.max<f32>(s.height.to_f32(), 1.0) }, paused: true, sure: false, tuned: false, seconds: s.seconds, ..r }
+        next.bar_from = next.bar_start()
+        a.rec = .Some(move next)
     }
     Engine.replay_stop()
     if calm { a.play_lead_in() }
+}
+
+/// Saves the spot the bar was dragged to.
+priv fn App.end_seek(mut a: App) needs { std.sys.Fs } fails { EditError } {
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    let .Some(r) = move held else { return }
+    let moved = r.seeking
+    let (dir, id, skips) = (r.dir.clone(), r.id.clone(), r.skips.clone())
+    if moved {
+        r.seeking = false
+        // Dragged to the end of the bar: there may be more to go back to.
+        if r.kept() - r.bar_from < (r.bar_to() - r.bar_from) * 0.1 { r.bar_from = r.bar_start() }
+    }
+    a.rec = .Some(move r)
+    if moved { save_skips(dir, id, skips)? }
 }
 
 /// Plays what was said just before the place it went back to.
@@ -343,7 +365,7 @@ priv fn App.keep_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
     Engine.replay_stop()
     save_skips(now.dir, now.id, now.before)?
     let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
-    if move held is .Some(r) { a.rec = .Some(Recording { skips: r.before.clone(), before: [], playing: false, rewind_ns: 0, ..r }) }
+    if move held is .Some(r) { a.rec = .Some(Recording { skips: r.before.clone(), before: [], playing: false, seeking: false, rewind_ns: 0, ..r }) }
 }
 
 /// The playback stops first, so the microphone does not hear it.
@@ -551,16 +573,20 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             a.picking = true
             Engine.area_open(a.area.display.to_u32(), a.area.x, a.area.y, a.area.w, a.area.h)
         }
-        .PauseRecord => if a.rec is .Some(r) { if r.paused { carry_on() } else { Engine.rec_pause() } }
+        .PauseRecord => {
+            a.end_seek()?
+            if a.rec is .Some(r) { if r.paused { carry_on() } else { Engine.rec_pause() } }
+        }
         .KeepThat => a.keep_that()?
         .HearAgain => a.play_lead_in()
+        .SeekDone => if a.rec is .Some(r) { if r.seeking { a.end_seek()?; a.play_lead_in() } }
         .RedoThat => a.redo_that()?
         .GrabPanel => {
             Engine.panel_grab()
             let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
             if move held is .Some(r) { a.rec = .Some(Recording { moving: true, ..r }) }
         }
-        .StopRecord => { a.mark(true, false, false); Engine.rec_stop() }
+        .StopRecord => { a.end_seek()?; a.mark(true, false, false); Engine.rec_stop() }
         .DropRecord => if a.rec is .Some(r) {
             let (begun, sure) = (r.begun, r.sure)
             if begun && !sure { a.mark(false, false, true) } else { a.mark(true, true, true); if begun { Engine.rec_stop() } }
@@ -769,7 +795,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
 
 priv fn App.card_picture(a: App) -> u64 { if a.rec is .Some(r) { if r.went_back() { return r.picture } }; 0 }
 
-priv fn App.moving_panel(a: App) -> bool { if a.rec is .Some(r) { r.moving || r.rewind_ns != 0 } else { false } }
+priv fn App.moving_panel(a: App) -> bool { if a.rec is .Some(r) { r.moving || r.seeking || r.rewind_ns != 0 } else { false } }
 
 priv fn busy(a: App, d: Desk) -> bool { a.playing || a.stale || a.now_ns < d.hot_until || a.todo.len() > 0 }
 
@@ -876,6 +902,17 @@ pub fn redo_check(name: str) needs { Engine, std.sys.Host } fails { EditError } 
     if load_skips(dir, "take-1").len() != 0 { fail EditError { message: "Never mind left something out on the disk." } }
     a.on(.RedoThat)
     a.run_until(mut d, 0.2) { _a => false }
+    // Dragging the bar to its right end leaves nothing out, and to where it was leaves it as it was.
+    a.on(.SeekCut { stage: .Start, ratio: 0.2 })
+    a.on(.SeekCut { stage: .Move, ratio: 1.0 })
+    a.run_until(mut d, 0.1) { _a => false }
+    if a.rec is .Some(r) { if r.lost() > 0.01 || !r.seeking || r.playing || r.picture == 0 { fail EditError { message: "Dragging the bar did not move the cut." } } }
+    let back = if a.rec is .Some(r) { (2.25 - r.bar_from) / (r.bar_to() - r.bar_from) } else { 0.0 }
+    a.on(.SeekCut { stage: .Move, ratio: back })
+    a.on(.SeekCut { stage: .End, ratio: back })
+    a.run_until(mut d, 0.2) { _a => false }
+    let saved = load_skips(dir, "take-1")
+    if saved.len() != 1 || std.f64.abs(saved[0].from - 2.25) > 0.01 || Engine.replay_playing() != 1u32 { fail EditError { message: "The spot chosen on the bar was not kept." } }
     a.on(.PauseRecord)
     a.run_until(mut d, 5.0) { a => if a.rec is .Some(r) { r.kept() >= 4.5 } else { false } }
     a.on(.StopRecord)

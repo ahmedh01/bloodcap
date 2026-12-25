@@ -93,6 +93,9 @@ pub enum Msg {
     /// Leave nothing out after all.
     KeepThat
     HearAgain
+    /// The bar on the card is being dragged. `ratio` is how far along it the mouse is.
+    SeekCut { stage: ui.DragKind, ratio: f64 }
+    SeekDone
     GrabPanel
     KeepLeftover
     DropLeftover
@@ -159,11 +162,33 @@ pub struct Recording {
     /// When the card started running backwards and from which recorded second. 0 once it is there.
     pub rewind_ns: u64 = 0
     pub rewind_from: f64 = 0.0
+    /// The timeline second the card's bar starts at. It ends where the recording is.
+    pub bar_from: f64 = 0.0
+    /// The bar is being dragged, so the new spot is not saved yet; and whether it ever was.
+    pub seeking: bool = false
+    pub tuned: bool = false
     pub playing: bool = false
 }
 
 /// Seconds that will reach the timeline, which is what the clock shows.
 pub fn Recording.kept(r: Recording) -> f64 { kept_seconds(r.skips, r.seconds) }
+
+/// The timeline second the bar ends at: all that was kept before this "Redo that".
+pub fn Recording.bar_to(r: Recording) -> f64 { kept_seconds(r.before, r.seconds) }
+
+/// Where the bar should start, so there is also something to drag back into.
+pub fn Recording.bar_start(r: Recording) -> f64 { std.num.max<f64>(r.kept() - std.num.max<f64>(r.lost(), 8.0), 0.0) }
+
+/// Moves the cut to where the bar was dragged.
+pub fn Recording.seek(mut r: Recording, stage: ui.DragKind, ratio: f64) {
+    if !r.went_back() || r.stopping { return }
+    if stage is .Start { r.seeking = true } else if !r.seeking { return }
+    if stage is .Cancel { return }
+    let k = std.num.clamp<f64>(ratio, 0.0, 1.0)
+    r.skips = cut_after(r.before, r.bar_from + (r.bar_to() - r.bar_from) * k, r.seconds)
+    r.rewind_ns = 0
+    r.tuned = true
+}
 
 /// How far the card has run backwards, 0 to 1: quick in the middle, gentle at both ends. Longer for more.
 pub fn Recording.rewound(r: Recording, now_ns: u64) -> f64 {
@@ -493,6 +518,14 @@ pub fn App.on(mut a: App, move m: Msg) {
 priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
     match move m {
         .Tick => ()
+        .SeekCut { stage, ratio } => {
+            let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+            if move held is .Some(r) {
+                r.seek(stage, ratio)
+                if r.seeking && (stage is .End || stage is .Cancel) { a.todo.push(.SeekDone) }
+                a.rec = .Some(move r)
+            }
+        }
         .Pick { clip } => { a.clip = clip; a.zoom = 0; a.panel = .Clip }
         .PickZoom { id } => { a.zoom = id; a.clip = 0; a.panel = .Clip }
         .Unpick => { a.clip = 0; a.zoom = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
