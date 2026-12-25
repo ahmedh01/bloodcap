@@ -240,3 +240,50 @@ test "another shape fills only tall and square frames, and the project's own sha
     let wide = p.in_shape("16:9", true)
     assert wide.style.framing == "fit" && wide.style.aspect == "16:9" && wide.clips == p.clips
 }
+
+/// A pointer that rests, then dashes across the whole screen and back.
+priv fn dash() -> Vec<Sample> {
+    let s: Vec<Sample> = []
+    for i in 0..960u64 {
+        let t = i.to_f64() / 120.0
+        let x = if t < 2.0 { 0.05 } else if t < 2.25 { 0.05 + (t - 2.0) * 3.6 } else if t < 5.0 { 0.95 } else if t < 5.25 { 0.95 - (t - 5.0) * 3.6 } else { 0.05 }
+        s.push(Sample { t, x, y: 1.0 - x, down: false })
+    }
+    s
+}
+
+test "a fast pointer never leaves a tall picture" {
+    let p = Project { name: "t" }
+    let t = a_take("a", 8.0)
+    t.zooms = [Zoom { id: 90, start: 1.0, end: 7.0, scale: 1.8 }]
+    let _ = p.add_take(move t, .None)?
+    let q = p.in_shape("9:16", true)
+    let m = motion_table(q, [dash()])
+    let st = stage(1080.0, 1920.0, q.style.padding)
+    let most: f64 = 0.0
+    for f in 1..m.len() / STRIDE {
+        let r = f * STRIDE
+        let x = m[r + 4].to_f64() * 1080.0
+        // The ends of the screen can sit at the edge of the picture; anything past it is lost.
+        assert x > st.x + 1.0 && x < st.x + st.w - 1.0
+        most = std.num.max<f64>(most, std.f64.abs(m[r + 4].to_f64() - m[r + 4 - STRIDE].to_f64()))
+    }
+    // The dash itself is 0.3 of the picture a frame. The shot takes up at least a third of it.
+    assert most < 0.2
+}
+
+test "leaving a zoom on a fixed spot is a move, not a jump" {
+    let p = Project { name: "t" }
+    let t = a_take("a", 8.0)
+    t.zooms = [Zoom { id: 90, start: 0.0, end: 4.0, scale: 1.8, follow: false, x: 0.1, y: 0.5 }]
+    let _ = p.add_take(move t, .None)?
+    let s: Vec<Sample> = []
+    for i in 0..960u64 { s.push(Sample { t: i.to_f64() / 120.0, x: 0.9, y: 0.5, down: false }) }
+    let m = motion_table(p.in_shape("9:16", true), [move s])
+    let before = 239 * STRIDE
+    // The spot stays put while the zoom lasts, then the shot travels to the pointer.
+    assert m[before + 4] > 1.5
+    for f in 240..m.len() / STRIDE { assert std.f64.abs(m[f * STRIDE].to_f64() - m[(f - 1) * STRIDE].to_f64()) < 0.15 }
+    let end = m.len() - STRIDE
+    assert m[end + 4] > 0.2 && m[end + 4] < 0.95
+}

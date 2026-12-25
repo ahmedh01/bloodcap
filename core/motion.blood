@@ -12,6 +12,10 @@ pub const ACCENT: str = "ff3b4e"
 priv const ZOOM_RATE: f64 = 6.5
 priv const FOLLOW_RATE: f64 = 4.0
 priv const POINTER_RATE: f64 = 24.0
+/// How quickly the shot chases a pointer that is about to leave a filled frame, and how far from the
+/// middle it may ever get, where 1 is the edge.
+priv const CATCH_RATE: f64 = 14.0
+priv const REACH: f64 = 0.75
 /// The pointer spring trails by about this long, so read that far ahead.
 priv const POINTER_LEAD: f64 = 0.08
 priv const CLICK_FADE: f64 = 0.45
@@ -129,6 +133,21 @@ priv fn zoom_at(t: Take, src: f64) -> Option<Zoom> {
     .None
 }
 
+/// Moves one axis of the shot toward `want` without letting the pointer out of a filled frame. `half` is
+/// half of what is in view. `held` turns true once the pointer is well inside, and only then is it kept
+/// there, so coming back from a zoom on a fixed spot is a move and not a jump.
+priv fn chase(mut s: Spring, want: f64, pointer: Spring, half: f64, mut held: bool, dt: f64) {
+    let away = std.f64.abs(pointer.x - s.x) / half
+    let hurry = std.num.clamp<f64>((away - 0.35) / (REACH - 0.35), 0.0, 1.0)
+    s.step(want, if held { FOLLOW_RATE + (CATCH_RATE - FOLLOW_RATE) * hurry } else { ZOOM_RATE }, dt)
+    let seen = std.num.clamp<f64>(pointer.x, 0.0, 1.0)
+    let far = REACH * half
+    if std.f64.abs(seen - s.x) <= far { held = true; return }
+    if !held { return }
+    s.x = if seen > s.x { seen - far } else { seen + far }
+    s.v = pointer.v
+}
+
 /// Builds the motion table. `pointers[i]` belongs to `p.takes[i]`.
 pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
     let (cw, ch) = canvas_size(p.style.aspect, 1080)
@@ -149,6 +168,8 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
     let ix: u64 = 0
     let clip_at: f64 = 0.0
     let fresh = true
+    let held_x = false
+    let held_y = false
     for f in 0..frames {
         let t = f.to_f64() * dt
         while ix + 1 < p.clips.len() && t >= clip_at + p.clips[ix].length() {
@@ -177,15 +198,26 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
             fy = Spring { x: ty }
             px = Spring { x: now.x }
             py = Spring { x: now.y }
+            held_x = false
+            held_y = false
             fresh = false
         } else {
             zoom.step(want_zoom, ZOOM_RATE, dt)
             // With the whole picture in view the focus is invisible, so let it catch up fast.
             let idle = !fill && zoom.x < 1.02
-            fx.step(tx, if idle { 30.0 } else { FOLLOW_RATE }, dt)
-            fy.step(ty, if idle { 30.0 } else { FOLLOW_RATE }, dt)
             px.step(now.x, POINTER_RATE, dt)
             py.step(now.y, POINTER_RATE, dt)
+            let fixed = if z is .Some(q) { !q.follow } else { false }
+            if fill && has && !fixed {
+                let all = frame_picture(p.takes[ti].width.to_f64(), p.takes[ti].height.to_f64(), st, fill, zoom.x, 0.5, 0.5)
+                chase(mut fx, tx, px, st.w * 0.5 / all.w, mut held_x, dt)
+                chase(mut fy, ty, py, st.h * 0.5 / all.h, mut held_y, dt)
+            } else {
+                held_x = false
+                held_y = false
+                fx.step(tx, if idle { 30.0 } else { FOLLOW_RATE }, dt)
+                fy.step(ty, if idle { 30.0 } else { FOLLOW_RATE }, dt)
+            }
         }
         let r = frame_picture(p.takes[ti].width.to_f64(), p.takes[ti].height.to_f64(), st, fill, zoom.x, fx.x, fy.x)
         let shown = has && px.x >= -0.005 && px.x <= 1.005 && py.x >= -0.005 && py.x <= 1.005
