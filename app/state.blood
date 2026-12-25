@@ -87,7 +87,9 @@ pub enum Msg {
     Record
     PauseRecord
     StopRecord
+    /// Asks first, unless it is still counting down or has been asked. `KeepRecord` answers no.
     DropRecord
+    KeepRecord
     /// Go back to before what was just said, and wait.
     RedoThat
     /// Leave nothing out after all.
@@ -137,7 +139,10 @@ pub struct Recording {
     pub begun: bool = false
     pub paused: bool = false
     pub drop: bool = false
+    /// The card asking whether to delete this is open: where, and whether it paused the recording.
     pub sure: bool = false
+    pub ask: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+    pub held: bool = false
     pub stopping: bool = false
     pub seconds: f64 = 0.0
     pub by_agent: bool = false

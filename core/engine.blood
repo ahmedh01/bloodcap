@@ -24,6 +24,7 @@ pub extern service Engine {
     fn less_motion() -> u32 = "bs_less_motion"
     fn beside_x(w: f64, h: f64) -> f64 = "bs_beside_x"
     fn beside_y(w: f64, h: f64) -> f64 = "bs_beside_y"
+    fn beside_low(w: f64, h: f64) -> f64 = "bs_beside_low"
     fn probe(path: [u8], mut out: [u8]) -> u64 = "bs_probe"
     fn preview_load(json: [u8], frames: [f32], max_side: u32) -> i32 = "bs_preview_load"
     fn preview_play() = "bs_preview_play"

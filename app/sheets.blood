@@ -204,7 +204,7 @@ pub const HUD_W: f32 = 60.0
 pub const PAUSE_KEYS: str = "⌃⌥⌘P"
 pub const STOP_KEYS: str = "⌃⌥⌘S"
 pub const REDO_KEYS: str = "⌃⌥⌘R"
-pub const HUD_H: f32 = 324.0
+pub const HUD_H: f32 = 366.0
 
 /// The recording panel: a slim column that sits at the edge of the screen. Anywhere that is not
 /// a button drags it.
@@ -215,7 +215,7 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
         let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
         v.button_box("grab", "Move this panel", .Fill, .Fill, clear, .GrabPanel)
         v.on_drag { ev => if ev.kind is .Start { .Some(Msg.GrabPanel) } else { Option<Msg>.None } }
-        v.col("all", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 9.0) }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(9.0, 11.0) }) { mut v =>
             v.col("info", ui.Box { w: .Fill, h: .Fixed { pt: 86.0 }, gap: 5.0, align: .Center }) { mut v =>
                 v.decorative()
                 let bar = v.style(ui.Style { corners: .Capsule, bg: .Some(veil(BONE, if r.moving { 0.6 } else { 0.25 })) })
@@ -245,7 +245,31 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
             if r.keys { say(mut v, "redo key", REDO_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
             press(mut v, "stop", "stop.fill", "Stop recording", false, .Fill, 40.0, .Primary, .StopRecord)
             if r.keys { say(mut v, "stop key", STOP_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
-            press(mut v, "drop", if r.sure { "trash.fill" } else { "trash" }, if r.sure { "Press again to move this recording to the Trash" } else { "Delete this recording" }, false, .Fill, 32.0, if r.sure { .On } else { .Bare }, .DropRecord)
+            // Apart from the others. The card answers it, so that pressing twice here deletes nothing.
+            v.space()
+            let line = v.style(ui.Style { bg: .Some(veil(BONE, 0.14)) })
+            v.rect("line", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 1.0 }, style: line })
+            press(mut v, "drop", if r.sure { "trash.fill" } else { "trash" }, if r.sure { "Delete this recording? Answer on the card next to this" } else { "Delete this recording" }, false, .Fill, 34.0, if r.sure { .On } else { .Quiet }, if r.sure { .Tick } else { .DropRecord })
+        }
+    }
+}
+
+pub const ASK_W: f32 = 320.0
+pub const ASK_H: f32 = 158.0
+
+/// Next to the bin on the panel: whether to delete the recording, which waits for the answer.
+pub fn draw_ask(a: App, mut v: ui.View<Msg>) {
+    let .Some(r) = a.rec else { return }
+    if !r.sure { return }
+    let st = v.style(ui.Style { bg: .Some(ink(NIGHT)), radius: 20.0, border_w: 2.0, border: .Some(ink(BRIGHT)) })
+    v.col("ask", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: st, pad: ui.Insets.all(18.0) }) { mut v =>
+        say(mut v, "title", "Delete this recording?", 18.0, ui.FACE_BOLD, BONE)
+        say(mut v, "what", "All ${whole_clock(r.kept())} of it goes to the Trash.", 13.0, ui.FACE_REGULAR, BONE)
+        say(mut v, "waits", if r.held { "It is paused while you decide." } else { "You can still get it back from there." }, 12.5, ui.FACE_REGULAR, MUTED)
+        v.space()
+        v.row("ways", ui.Box { gap: 8.0 }) { mut v =>
+            press(mut v, "keep", if r.held { "record.circle" } else { "" }, if r.held { "Keep recording" } else { "Keep it" }, true, .Fill, 38.0, .Quiet, .KeepRecord)
+            press(mut v, "drop", "trash.fill", "Delete", true, .Fixed { pt: 118.0 }, 38.0, .Primary, .DropRecord)
         }
     }
 }

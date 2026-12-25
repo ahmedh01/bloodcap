@@ -2,7 +2,7 @@
 namespace studio
 
 @derive(Copy, Eq)
-pub enum Win { Main, Hud, Card }
+pub enum Win { Main, Hud, Card, Ask }
 
 priv const SECOND: u64 = 1_000_000_000
 
@@ -374,6 +374,19 @@ priv fn carry_on() needs { Engine } {
     Engine.rec_resume()
 }
 
+/// Opens the card that asks whether to delete the recording. It waits, paused, for the answer.
+priv fn App.ask_drop(mut a: App) needs { Engine, std.sys.Fs } fails { EditError } {
+    a.end_seek()?
+    Engine.replay_stop()
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    let .Some(r) = move held else { return }
+    if !r.paused { Engine.rec_pause() }
+    let (w, h) = (ASK_W.to_f64(), ASK_H.to_f64())
+    let ask = ui.app.Point { x: Engine.beside_x(w, h).to_f32(), y: Engine.beside_low(w, h).to_f32() }
+    let picture = if r.went_back() { Engine.replay_picture(r.landing(), 0.0) } else { r.picture }
+    a.rec = .Some(Recording { sure: true, held: !r.paused, ask, picture, playing: false, rewind_ns: 0, ..r })
+}
+
 priv fn App.mark(mut a: App, stopping: bool, drop: bool, sure: bool) {
     let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
     let .Some(r) = move held else { return }
@@ -575,6 +588,8 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         }
         .PauseRecord => {
             a.end_seek()?
+            let asked = if a.rec is .Some(r) { r.sure && !r.stopping } else { false }
+            if asked { a.mark(false, false, false) }
             if a.rec is .Some(r) { if r.paused { carry_on() } else { Engine.rec_pause() } }
         }
         .KeepThat => a.keep_that()?
@@ -589,7 +604,12 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         .StopRecord => { a.end_seek()?; a.mark(true, false, false); Engine.rec_stop() }
         .DropRecord => if a.rec is .Some(r) {
             let (begun, sure) = (r.begun, r.sure)
-            if begun && !sure { a.mark(false, false, true) } else { a.mark(true, true, true); if begun { Engine.rec_stop() } }
+            if begun && !sure { a.ask_drop()? } else { a.mark(true, true, true); if begun { Engine.rec_stop() } }
+        }
+        .KeepRecord => if a.rec is .Some(r) {
+            let go = r.sure && r.held && !r.stopping
+            if r.sure && !r.stopping { a.mark(false, false, false) }
+            if go { carry_on() }
         }
         .KeepLeftover => if a.leftover is .Some(l) {
             let id = l.id.clone()
@@ -812,7 +832,12 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
             kind: .OverlayHud { size: ui.app.Size { w: HUD_W, h: HUD_H }, origin: .Some(rec.spot) }
             screen_share_private: true
         })
-        if rec.went_back() && !rec.stopping {
+        if rec.sure && !rec.stopping {
+            sh.window_with(.Ask, "$PRODUCT asks", ui.app.WindowSpec {
+                kind: .OverlayHud { size: ui.app.Size { w: ASK_W, h: ASK_H }, origin: .Some(rec.ask) }
+                screen_share_private: true
+            })
+        } else if rec.went_back() && !rec.stopping {
             sh.window_with(.Card, "$PRODUCT went back", ui.app.WindowSpec {
                 kind: .OverlayHud { size: ui.app.Size { w: CARD_W, h: CARD_H }, origin: .Some(rec.card) }
                 screen_share_private: true
@@ -823,7 +848,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
 }
 
 pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
-    match id { .Main => draw_main(a, mut v), .Hud => draw_hud(a, mut v), .Card => draw_card(a, mut v) }
+    match id { .Main => draw_main(a, mut v), .Hud => draw_hud(a, mut v), .Card => draw_card(a, mut v), .Ask => draw_ask(a, mut v) }
 }
 
 priv fn App.start(mut a: App) needs { std.sys.Host } {
@@ -943,6 +968,21 @@ pub fn redo_check(name: str) needs { Engine, std.sys.Host } fails { EditError } 
     a.on(.DropRecord)
     a.run_until(mut d, 0.1) { _a => false }
     if a.rec is .None { fail EditError { message: "It deleted a recording without asking." } }
+    if a.rec is .Some(r) { if !r.sure || !r.paused { fail EditError { message: "It did not wait for the answer." } } }
+    a.on(.KeepRecord)
+    a.run_until(mut d, 0.3) { _a => false }
+    if a.rec is .Some(r) { if r.sure || r.paused { fail EditError { message: "It did not carry on after keeping the recording." } } }
+    a.on(.PauseRecord)
+    a.run_until(mut d, 0.3) { _a => false }
+    a.on(.DropRecord)
+    a.run_until(mut d, 0.1) { _a => false }
+    a.on(.KeepRecord)
+    a.run_until(mut d, 0.3) { _a => false }
+    if a.rec is .Some(r) { if r.sure || !r.paused { fail EditError { message: "Keeping a paused recording did not leave it paused." } } }
+    a.on(.PauseRecord)
+    a.run_until(mut d, 0.3) { _a => false }
+    a.on(.DropRecord)
+    a.run_until(mut d, 0.1) { _a => false }
     a.on(.DropRecord)
     a.run_until(mut d, 10.0) { a => a.rec is .None }
     if (std.sys.Fs.list("$dir/takes") ?? []).len() != 0 { fail EditError { message: "A deleted recording is still in the project: ${a.toast}" } }
@@ -1010,10 +1050,10 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
-            let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else { .Main }
+            let win: Win = if picture.starts_with("hud") || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else if picture == "asking" { .Ask } else { .Main }
             let saved = false
             let _ = r.with_window(win) { mut w =>
                 let size = w.pixel_size()
@@ -1060,6 +1100,9 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                 }
                 if looks == 3 { looks = 4; a.on(.KeepThat); continue }
                 if a.rec is .Some(r) { if r.went_back() || !r.paused { std.sys.Stdio.eprintln("ui-check: Never mind did not keep everything"); return 1 } }
+                if looks == 4 { looks = 5; a.on(.DropRecord); continue }
+                if looks == 5 { looks = 6; continue }
+                a.on(.KeepRecord)
                 a.on(.PauseRecord)
             }
             11 => a.on(.StopRecord)

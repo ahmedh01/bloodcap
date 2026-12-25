@@ -35,6 +35,7 @@ uint64_t bs_replay_picture(double t, double slide); // CVPixelBufferRef, valid u
 uint32_t bs_less_motion(void); // the user asked macOS for less movement
 double   bs_beside_x(double w, double h); // where a window next to the recording panel goes
 double   bs_beside_y(double w, double h);
+double   bs_beside_low(double w, double h); // the same, level with the panel's bottom
 
 // Media
 size_t   bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap);
