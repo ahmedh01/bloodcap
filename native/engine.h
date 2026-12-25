@@ -24,6 +24,9 @@ void     bs_rec_resume(void);
 void     bs_rec_stop(void);
 size_t   bs_rec_status(uint8_t *out, size_t cap); // JSON {state, seconds, error, mic, heard, quiet, ...}
 
+// The microphone's loudest sound, 0 to 1, in each 0.05 s before recorded second `end`, oldest first
+size_t   bs_rec_loudness(double end, float *out, size_t cap);
+
 // Media
 size_t   bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap);
 
@@ -63,10 +66,10 @@ double   bs_panel_x(double w, double h); // where the recording panel opens, in 
 double   bs_panel_y(double w, double h);
 void     bs_panel_grab(void);            // the mouse went down on the panel
 uint32_t bs_panel_drag(void);            // follow the mouse; 0 once it is released
-// Control-Option-Command P and S, in any app, only while recording
-uint32_t bs_keys_on(void);   // 1 when both are ours
+// Control-Option-Command P, S and R, in any app, only while recording
+uint32_t bs_keys_on(void);   // 1 when all are ours
 void     bs_keys_off(void);
-uint32_t bs_keys_next(void); // the oldest press not yet handed over: 1 pause or resume, 2 stop, 0 none
+uint32_t bs_keys_next(void); // the oldest press not yet handed over: 1 pause or resume, 2 stop, 3 redo that, 0 none
 // Choosing part of a display by dragging. Points from the display's top left; a zero width means none
 void     bs_area_open(uint32_t display, double x, double y, double w, double h); // starts from this area if it fits
 size_t   bs_area_poll(uint8_t *out, size_t cap); // "" while choosing, else JSON {display, x, y, w, h}; w is 0 if cancelled

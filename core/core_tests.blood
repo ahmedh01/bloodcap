@@ -287,3 +287,67 @@ test "leaving a zoom on a fixed spot is a move, not a jump" {
     let end = m.len() - STRIDE
     assert m[end + 4] > 0.2 && m[end + 4] < 0.95
 }
+
+/// Loudness for stretches of talking (true) and quiet, in seconds.
+priv fn loudness_of(parts: Vec<(f64, bool)>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for (secs, talk) in parts { for _ in 0..(secs / LOUD_STEP + 0.5).to_u64() { out.push(if talk { 0.2 } else { 0.002 }) } }
+    out
+}
+
+test "going back stops at the last pause in speaking" {
+    let line = loudness_of([(4.0, true), (0.8, false), (2.0, true), (0.2, false), (1.0, true), (0.6, false)])
+    assert close(go_back(line, 8.6, 0.0), 4.25)
+    // A mutter or a key press after the line does not count as the line.
+    let mutter = loudness_of([(4.0, true), (0.8, false), (2.0, true), (0.7, false), (0.2, true), (0.6, false), (0.1, true)])
+    assert close(go_back(mutter, 8.4, 0.0), 4.25)
+    // A long quiet stretch before the line stays, but for its last second.
+    let demo = loudness_of([(2.0, true), (20.0, false), (3.0, true)])
+    assert close(go_back(demo, 25.0, 0.0), 21.0)
+    let first = loudness_of([(12.0, false), (3.0, true)])
+    assert close(go_back(first, 15.0, 0.0), 11.0)
+}
+
+test "a quiet voice in a quiet room is still a voice" {
+    let line: Vec<f32> = []
+    for x in loudness_of([(3.0, true), (1.0, false), (2.0, true)]) { line.push(if x > 0.1 { 0.012 } else { 0.0004 }) }
+    assert close(go_back(line, 6.0, 0.0), 3.25)
+}
+
+test "going back without a voice to go by takes ten seconds" {
+    assert close(go_back([], 30.0, 0.0), 20.0) && close(go_back([], 4.0, 0.0), 0.0) && close(go_back([], 30.0, 25.0), 25.0)
+    assert close(go_back(loudness_of([(30.0, false)]), 30.0, 0.0), 20.0)
+    // Talking that stopped long ago, or never pauses.
+    assert close(go_back(loudness_of([(5.0, true), (1.0, false), (4.0, true), (20.0, false)]), 30.0, 0.0), 20.0)
+    assert close(go_back(loudness_of([(12.0, false), (45.0, true)]), 57.0, 0.0), 47.0)
+}
+
+test "going back again goes further, and a second try starts over from the same place" {
+    let said = loudness_of([(4.0, true), (0.8, false), (4.0, true), (0.8, false), (2.0, true)])
+    let once = take_back([], said, 11.6)
+    assert once.len() == 1 && close(once[0].from, 9.05) && close(once[0].to, 11.65) && close(kept_seconds(once, 11.6), 9.05)
+    assert close(redo_from(once, 11.6), 9.05)
+    let twice = take_back(once, loudness_of([(4.0, true), (0.8, false), (4.0, true), (0.25, false)]), 11.6)
+    assert twice.len() == 1 && close(twice[0].from, 4.25) && close(kept_seconds(twice, 13.65), 6.25)
+    // The second try, from 11.65, goes wrong as well.
+    let more = loudness_of([(4.0, true), (0.8, false), (4.0, true), (0.8, false), (2.0, true), (0.4, false), (2.0, true)])
+    let again = take_back(once, more, 14.0)
+    assert again.len() == 1 && close(again[0].from, 9.05) && close(again[0].to, 14.05)
+    // A pause inside the second try is nearer.
+    let inside = loudness_of([(4.0, true), (0.8, false), (6.0, true), (1.0, false), (2.0, true), (0.8, false), (2.0, true)])
+    let two = take_back(once, inside, 16.6)
+    assert two.len() == 2 && close(two[1].from, 14.05)
+}
+
+test "skipped seconds leave the timeline and stay in the recording" {
+    let p = two_takes()?
+    let clip = p.add_take(a_take("c", 20.0), .Some(10.0))?
+    p.leave_out(clip, [Skip { from: 3.0, to: 5.0 }, Skip { from: 18.0, to: 20.05 }])?
+    assert p.clips.len() == 4 && close(p.duration(), 30.0) && close(p.takes[2].duration, 20.0)
+    assert p.clips[1].take == "c" && close(p.clips[1].end, 3.0) && close(p.clips[2].start, 5.0) && close(p.clips[2].end, 18.0)
+    assert p.clips[3].take == "b" && close(p.clips[3].start, 0.0)
+    let q = Project { name: "t" }
+    let all = q.add_take(a_take("a", 4.0), .None)?
+    q.leave_out(all, [Skip { from: 0.0, to: 4.05 }])?
+    assert q.clips.len() == 0 && q.takes.len() == 1
+}

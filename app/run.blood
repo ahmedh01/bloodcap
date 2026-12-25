@@ -129,11 +129,19 @@ priv fn App.trash(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } fails 
 /// Puts a finished recording on the timeline.
 priv fn App.file_take(mut a: App, mut d: Desk, id: str, at: Option<f64>) needs { Engine, std.sys.Fs } fails { EditError } {
     let take = finished_take(a.dir, id, "Clip ${a.p.takes.len() + 1}")?
-    let pointer = load_pointer(a.dir, take)
+    let skips = load_skips(a.dir, id)
+    let pointer = without_clicks(load_pointer(a.dir, take), skips)
     let before = a.p.clone()
     let clip = a.p.add_take(move take, at)?
     let _ = a.p.auto_zoom(id, pointer, 1.8)?
     a.remember(move before, "")
+    if skips.len() > 0 {
+        // A step of its own, so one undo brings back what "Redo that" left out.
+        let whole = a.p.clone()
+        a.p.leave_out(clip, skips)?
+        a.remember(move whole, "")
+        if a.p.clip_index(clip) is .None && !a.p.uses(id) { a.tell("Nothing of that recording was kept. Undo brings it back.") }
+    }
     d.pointers = []
     a.clip = clip
     a.zoom = 0
@@ -246,8 +254,7 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     if s.state != "done" { a.rec = .Some(move r); return }
     if r.drop {
         // Only this take's folder, which nothing on the timeline has used yet.
-        let _: Option<()> = try std.sys.Fs.remove_tree("${r.dir}/takes/${r.id}")
-        a.tell("Recording deleted.")
+        a.tell(if Engine.trash("${r.dir}/takes/${r.id}") == 0 { "The recording is in the Trash." } else { "Could not move the recording to the Trash. It is kept in ${r.dir}/takes/${r.id}." })
         return
     }
     let bad: Option<str> = try {
@@ -278,6 +285,19 @@ priv fn App.tend_mic(mut a: App, mut d: Desk) needs { Engine } {
         d.ear = want
     }
     if a.listening || recording { a.hear(Engine.mic_level()) }
+}
+
+/// Pauses, and leaves what was just said off the timeline. Again before carrying on goes further back.
+priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError } {
+    let .Some(now) = a.rec else { return }
+    if !now.begun || now.stopping { return }
+    Engine.rec_pause()
+    let s = rec_status()
+    if s.state != "paused" { return } // its first picture has not come yet
+    let skips = take_back(now.skips, rec_loudness(redo_from(now.skips, s.seconds)), s.seconds)
+    save_skips(now.dir, now.id, skips)?
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    if move held is .Some(r) { a.rec = .Some(Recording { skips: move skips, paused: true, sure: false, seconds: s.seconds, ..r }) }
 }
 
 priv fn App.mark(mut a: App, stopping: bool, drop: bool, sure: bool) {
@@ -412,6 +432,7 @@ priv fn App.menu_pick(mut a: App, mut d: Desk, id: u64) needs { Engine, std.sys.
         let begun = r.begun
         if id == MENU_PAUSE && begun { a.perform(mut d, .PauseRecord)? }
         if id == MENU_STOP && begun { a.perform(mut d, .StopRecord)? }
+        if id == MENU_REDO && begun { a.perform(mut d, .RedoThat)? }
         if id == MENU_CANCEL && !begun { a.perform(mut d, .DropRecord)? }
         return
     }
@@ -479,6 +500,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             Engine.area_open(a.area.display.to_u32(), a.area.x, a.area.y, a.area.w, a.area.h)
         }
         .PauseRecord => if a.rec is .Some(r) { if r.paused { Engine.rec_resume() } else { Engine.rec_pause() } }
+        .RedoThat => a.redo_that()?
         .GrabPanel => {
             Engine.panel_grab()
             let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
@@ -498,8 +520,8 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             let (id, seconds, sure) = (l.id.clone(), l.seconds, l.sure)
             if !sure { a.leftover = .Some(Leftover { id, seconds, sure: true }); return }
             // Only this take's folder, which is not in the project.
-            let _: Option<()> = try std.sys.Fs.remove_tree("${a.dir}/takes/$id")
-            a.tell("Recording deleted.")
+            if Engine.trash("${a.dir}/takes/$id") != 0 { fail EditError { message: "Could not move the recording to the Trash." } }
+            a.tell("The recording is in the Trash.")
             a.offer_leftover()
         }
         .UseSpare { id } => {
@@ -585,7 +607,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
         }
         if q.verb == "status" {
             if a.hearing.len() > 0 || d.hearing.len() > 0 { return Answer { ok: true, busy: true, text: "Transcribing." } }
-            if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.seconds)}." } else { "Recording, ${clock(r.seconds)} so far.${if r.silent { " The microphone is making no sound." } else { "" }}" } } }
+            if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.kept())}." } else { "Recording, ${clock(r.kept())} so far.${if r.silent { " The microphone is making no sound." } else { "" }}" } } }
             return Answer { ok: true, text: "Idle. ${a.toast}" }
         }
         if !a.agents_record { fail EditError { message: "The user has not allowed agents to record. They can turn on \"Let AI agents start and stop recordings\" in the record sheet." } }
@@ -610,7 +632,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
             return Answer { ok: true, text: "Recording starts in 3 seconds." }
         }
         let .Some(r) = a.rec else { fail EditError { message: "Nothing is being recorded." } }
-        if q.verb == "pause" { if !r.paused { Engine.rec_pause() }; return Answer { ok: true, text: "Paused at ${clock(r.seconds)}." } }
+        if q.verb == "pause" { if !r.paused { Engine.rec_pause() }; return Answer { ok: true, text: "Paused at ${clock(r.kept())}." } }
         if q.verb == "resume" { if r.paused { Engine.rec_resume() }; return Answer { ok: true, text: "Recording again." } }
         if q.verb == "stop" { a.perform(mut d, .StopRecord)?; return Answer { ok: true, text: "Stopping." } }
         fail EditError { message: "Unknown request ${q.verb}." }
@@ -757,6 +779,78 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
     0
 }
 
+/// Runs the app without its windows until `done`, or for `secs`. For `redo_check`.
+priv fn App.run_until(mut a: App, mut d: Desk, secs: f64, done: |App| -> bool) needs { Engine, std.sys.Host } {
+    let end = mono_ns() + (secs * 1_000_000_000.0).to_u64()
+    a.now_ns = mono_ns()
+    while a.now_ns < end && !done(a) {
+        let _ = a.turn(mut d)
+        Engine.pump(0.01)
+        a.now_ns = mono_ns()
+    }
+}
+
+/// Records talking with a pause in it, goes back, tries again, and looks at what reached the timeline.
+/// Then loses that recording as a crash would, and deletes it both ways. For scripts/check.sh.
+pub fn redo_check(name: str) needs { Engine, std.sys.Host } fails { EditError } {
+    let dir = create(name)?
+    let a = App.new()
+    let d = Desk {}
+    a.open(dir)
+    a.cfg = RecConfig { dir: "", synthetic: true, talk: true, label: "Redo that", hue: 260 }
+    a.on(.Record)
+    a.run_until(mut d, 10.0) { a => if a.rec is .Some(r) { r.seconds >= 4.5 } else { false } }
+    a.on(.RedoThat)
+    a.run_until(mut d, 1.0) { _a => false }
+    let at = if a.rec is .Some(r) { if r.went_back() { r.kept() } else { -1.0 } } else { -1.0 }
+    if at < 2.1 || at > 2.4 { fail EditError { message: "It went back to $at, not to the pause at 2 seconds." } }
+    a.on(.PauseRecord)
+    a.run_until(mut d, 5.0) { a => if a.rec is .Some(r) { r.kept() >= 4.5 } else { false } }
+    a.on(.StopRecord)
+    a.run_until(mut d, 10.0) { a => a.rec is .None }
+    check_redone(a, "a recording")?
+    a.on(.Undo)
+    a.run_until(mut d, 0.1) { _a => false }
+    if a.p.clips.len() != 1 || a.p.duration() < 6.5 { fail EditError { message: "One undo did not bring back all of the recording." } }
+    a.on(.Undo)
+    a.run_until(mut d, 1.0) { a => !a.unsaved }
+    mark_unfiled(dir, "take-1")
+    a.open(dir)
+    a.on(.KeepLeftover)
+    a.run_until(mut d, 0.2) { _a => false }
+    check_redone(a, "a recovered recording")?
+    a.on(.Undo)
+    a.on(.Undo)
+    a.run_until(mut d, 1.0) { a => !a.unsaved }
+    mark_unfiled(dir, "take-1")
+    a.open(dir)
+    a.on(.DropLeftover)
+    a.run_until(mut d, 0.1) { _a => false }
+    if !(std.sys.Fs.exists("$dir/takes/take-1") ?? false) { fail EditError { message: "It deleted a recording without asking." } }
+    a.on(.DropLeftover)
+    a.run_until(mut d, 0.1) { _a => false }
+    a.on(.Record)
+    a.run_until(mut d, 10.0) { a => if a.rec is .Some(r) { r.seconds >= 0.5 } else { false } }
+    a.on(.DropRecord)
+    a.run_until(mut d, 0.1) { _a => false }
+    if a.rec is .None { fail EditError { message: "It deleted a recording without asking." } }
+    a.on(.DropRecord)
+    a.run_until(mut d, 10.0) { a => a.rec is .None }
+    if (std.sys.Fs.list("$dir/takes") ?? []).len() != 0 { fail EditError { message: "A deleted recording is still in the project: ${a.toast}" } }
+}
+
+priv fn check_redone(a: App, what: str) fails { EditError } {
+    let ok = if a.p.clips.len() != 2 { false } else {
+        let (x, y) = (a.p.clips[0].clone(), a.p.clips[1].clone())
+        x.start == 0.0 && x.end > 2.1 && x.end < 2.4 && y.start > 4.5 && y.start < 4.9 && a.p.duration() > 4.3 && a.p.duration() < 4.8 && a.p.takes[0].duration > 6.5
+    }
+    if !ok {
+        let got = ""
+        for c in a.p.clips { got = "$got ${c.start}-${c.end}" }
+        fail EditError { message: "The bad part of $what was not left out:$got. ${a.toast}" }
+    }
+}
+
 /// Runs the real app off screen through a scripted session and saves pictures of it.
 pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
     let r = ui.app.Runner.open_headless<Win, Msg>()
@@ -804,10 +898,10 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if a.rec is .Some(r) { if r.skips.len() > 0 { "went back" } else { "paused" } } else { "paused" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
-            let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else { .Main }
+            let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" || picture == "went back" { .Hud } else { .Main }
             let saved = false
             let _ = r.with_window(win) { mut w =>
                 let size = w.pixel_size()
@@ -835,7 +929,16 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                 a.cfg.label = "Added in the app"; a.cfg.hue = 130; a.on(.Record) }
             7 => ()
             9 => a.on(.PauseRecord)
-            10 => a.on(.PauseRecord)
+            10 => {
+                // Only for its picture: what is really left out is read from the disk.
+                if a.rec is .Some(r) { if r.skips.len() == 0 {
+                    a.rec = .Some(Recording { skips: [Skip { from: 0.4, to: r.seconds + 1.0 }], ..r.clone() })
+                    continue
+                } }
+                let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+                if move held is .Some(r) { a.rec = .Some(Recording { skips: [], ..r }) }
+                a.on(.PauseRecord)
+            }
             11 => a.on(.StopRecord)
             13 => a.on(.Look { edit: .Aspect { name: "9:16" } })
             14 => {

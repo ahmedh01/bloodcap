@@ -12,6 +12,7 @@ pub const MENU_CAMERA: u64 = 22
 pub const MENU_PAUSE: u64 = 30
 pub const MENU_STOP: u64 = 31
 pub const MENU_CANCEL: u64 = 32
+pub const MENU_REDO: u64 = 33
 // The same numbers as in native/menu.m, which sends them for a Dock click and Cmd-Q too.
 pub const MENU_SHOW: u64 = 40
 pub const MENU_QUIT: u64 = 41
@@ -60,6 +61,7 @@ pub fn App.menu(a: App) -> MenuLook {
         else if r.begun {
             items.push(MenuItem { id: MENU_STOP, title: "Stop Recording" })
             items.push(MenuItem { id: MENU_PAUSE, title: if r.paused { "Resume" } else { "Pause" } })
+            items.push(MenuItem { id: MENU_REDO, title: if r.went_back() { "Go Back Further" } else { "Redo That" } })
         }
         else { items.push(MenuItem { id: MENU_CANCEL, title: "Cancel Recording" }) }
     } else if !a.picking {

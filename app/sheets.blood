@@ -125,7 +125,7 @@ pub fn draw_leftover_sheet(a: App, mut v: ui.View<Msg>) {
             say(mut v, "p2", "${clock(l.seconds)} of it can be recovered.", 13.0, ui.FACE_REGULAR, MUTED)
             press(mut v, "keep", "plus", "Add it to the timeline", true, .Fill, 38.0, .Primary, .KeepLeftover)
             v.row("b", ui.Box { gap: 10.0 }) { mut v =>
-                press(mut v, "drop", "trash", if l.sure { "Press again to delete" } else { "Delete it" }, true, .Fill, 34.0, if l.sure { .On } else { .Quiet }, .DropLeftover)
+                press(mut v, "drop", "trash", if l.sure { "Press again to delete" } else { "Move it to the Trash" }, true, .Fill, 34.0, if l.sure { .On } else { .Quiet }, .DropLeftover)
                 press(mut v, "later", "", "Not now", true, .Fixed { pt: 100.0 }, 34.0, .Quiet, .Sheet { sheet: .Closed })
             }
         }
@@ -203,7 +203,8 @@ priv fn export_card(a: App, mut v: ui.View<Msg>) {
 pub const HUD_W: f32 = 60.0
 pub const PAUSE_KEYS: str = "⌃⌥⌘P"
 pub const STOP_KEYS: str = "⌃⌥⌘S"
-pub const HUD_H: f32 = 266.0
+pub const REDO_KEYS: str = "⌃⌥⌘R"
+pub const HUD_H: f32 = 324.0
 
 /// The recording panel: a slim column that sits at the edge of the screen. Anywhere that is not
 /// a button drags it.
@@ -220,9 +221,9 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
                 let bar = v.style(ui.Style { corners: .Capsule, bg: .Some(veil(BONE, if r.moving { 0.6 } else { 0.25 })) })
                 v.rect("grip", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 4.0 }, style: bar })
                 if r.begun {
-                    v.system_symbol("dot", if r.silent { "mic.slash.fill" } else if r.paused { "pause.circle.fill" } else { "drop.fill" }, 24.0, 19.0, 2u8, .Color { color: ink(if r.paused { MUTED } else { BRIGHT }) })
-                    say(mut v, "time", whole_clock(r.seconds), 13.0, ui.FACE_MONO, BONE)
-                    let note = if r.stopping { "Saving" } else if r.sure { "Delete?" } else if r.paused { "Paused" } else if r.silent { "No sound" } else if r.by_agent { "Agent" } else { "" }
+                    v.system_symbol("dot", if r.silent { "mic.slash.fill" } else if r.went_back() { "gobackward" } else if r.paused { "pause.circle.fill" } else { "drop.fill" }, 24.0, 19.0, 2u8, .Color { color: ink(if r.paused && !r.went_back() { MUTED } else { BRIGHT }) })
+                    say(mut v, "time", whole_clock(r.kept()), 13.0, ui.FACE_MONO, BONE)
+                    let note = if r.stopping { "Saving" } else if r.sure { "Delete?" } else if r.went_back() { "Redo" } else if r.paused { "Paused" } else if r.silent { "No sound" } else if r.by_agent { "Agent" } else { "" }
                     if note.len() > 0 { say(mut v, "note", note, 10.0, ui.FACE_MEDIUM, if r.sure || r.silent { BRIGHT } else { MUTED }) }
                     else if a.cfg.mic { meter(mut v, "level", a.level, 34.0) }
                 } else {
@@ -240,9 +241,11 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
             }
             press(mut v, "pause", if r.paused { "play.fill" } else { "pause.fill" }, if r.paused { "Resume" } else { "Pause" }, false, .Fill, 40.0, .Quiet, .PauseRecord)
             if r.keys { say(mut v, "pause key", PAUSE_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
+            press(mut v, "redo", "gobackward", if r.went_back() { "Went back to ${whole_clock(r.kept())}. Press again to go further back" } else { "Redo that: go back to before the last thing you said" }, false, .Fill, 40.0, if r.went_back() { .On } else { .Quiet }, .RedoThat)
+            if r.keys { say(mut v, "redo key", REDO_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
             press(mut v, "stop", "stop.fill", "Stop recording", false, .Fill, 40.0, .Primary, .StopRecord)
             if r.keys { say(mut v, "stop key", STOP_KEYS, 10.0, ui.FACE_REGULAR, MUTED) }
-            press(mut v, "drop", if r.sure { "trash.fill" } else { "trash" }, if r.sure { "Press again to delete this recording" } else { "Delete this recording" }, false, .Fill, 32.0, if r.sure { .On } else { .Bare }, .DropRecord)
+            press(mut v, "drop", if r.sure { "trash.fill" } else { "trash" }, if r.sure { "Press again to move this recording to the Trash" } else { "Delete this recording" }, false, .Fill, 32.0, if r.sure { .On } else { .Bare }, .DropRecord)
         }
     }
 }

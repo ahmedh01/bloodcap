@@ -4,7 +4,7 @@
 
 static const OSType KEYS_TAG = 'BlCp';
 static EventHandlerRef g_keysHandler;
-static EventHotKeyRef g_keys[2];
+static EventHotKeyRef g_keys[3];
 static uint32_t g_presses[8]; // main thread only
 static int g_pressCount;
 
@@ -16,7 +16,7 @@ static OSStatus OnKey(EventHandlerCallRef next, EventRef e, void *ctx) {
 }
 
 void bs_keys_off(void) {
-  for (int i = 0; i < 2; i++) if (g_keys[i]) { UnregisterEventHotKey(g_keys[i]); g_keys[i] = NULL; }
+  for (int i = 0; i < 3; i++) if (g_keys[i]) { UnregisterEventHotKey(g_keys[i]); g_keys[i] = NULL; }
   g_pressCount = 0;
 }
 
@@ -26,8 +26,8 @@ uint32_t bs_keys_on(void) {
     EventTypeSpec t = { kEventClassKeyboard, kEventHotKeyPressed };
     if (InstallApplicationEventHandler(OnKey, 1, &t, NULL, &g_keysHandler) != noErr) return 0;
   }
-  const UInt32 codes[2] = { kVK_ANSI_P, kVK_ANSI_S };
-  for (UInt32 i = 0; i < 2; i++) {
+  const UInt32 codes[3] = { kVK_ANSI_P, kVK_ANSI_S, kVK_ANSI_R };
+  for (UInt32 i = 0; i < 3; i++) {
     EventHotKeyID id = { KEYS_TAG, i + 1 };
     if (RegisterEventHotKey(codes[i], controlKey | optionKey | cmdKey, id, GetApplicationEventTarget(), 0, &g_keys[i]) != noErr) { bs_keys_off(); return 0; }
   }

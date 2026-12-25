@@ -36,6 +36,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   uint64_t _fakeFrame;
   BOOL _heard;    // the microphone has made a sound
   double _loudAt; // and when it last did, in recorded seconds
+  NSMutableData *_loud; // floats: the loudest sound in each LOUD_STEP of the recording
 }
 
 - (instancetype)init {
@@ -164,8 +165,21 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   CFRelease(copy);
 }
 
+static const double LOUD_STEP = 0.05;
+
+- (void)noteLoudness:(float)peak of:(CMSampleBufferRef)sb {
+  CMTime t;
+  if (![self map:CMSampleBufferGetPresentationTimeStamp(sb) to:&t]) return;
+  double from = CMTimeGetSeconds(t), len = CMTimeGetSeconds(CMSampleBufferGetDuration(sb));
+  size_t a = (size_t)(from / LOUD_STEP), b = (size_t)((from + (len > 0 && len < 1 ? len : 0)) / LOUD_STEP);
+  if (_loud.length < (b + 1) * sizeof(float)) _loud.length = (b + 1) * sizeof(float);
+  float *all = _loud.mutableBytes;
+  for (size_t i = a; i <= b; i++) all[i] = MAX(all[i], peak);
+}
+
 - (void)takeMic:(CMSampleBufferRef)sb {
   float peak = BSPeak(sb);
+  [self noteLoudness:peak of:sb];
   BSMicHeard(peak);
   if (_based && peak > 0.0003f) { _heard = YES; _loudAt = [self seconds]; } // -70 dB; a quiet room is about -55
   [self takeAudio:sb input:_mic last:&_lastMic];
@@ -401,7 +415,9 @@ static BOOL OverOwnWindow(CGPoint p) {
   CMAudioFormatDescriptionRef fmt = NULL; CMBlockBufferRef bb = NULL; CMSampleBufferRef sb = NULL;
   CMAudioFormatDescriptionCreate(NULL, &d, 0, NULL, 0, NULL, NULL, &fmt);
   float buf[1600];
-  for (int i = 0; i < 1600; i++) buf[i] = ([_cfg[@"hush"] boolValue] ? 0 : 0.1f) * sinf((float)(self->_fakeFrame * 1600 + i) * 2 * (float)M_PI * 220 / 48000);
+  double s = [self seconds];
+  float loud = [_cfg[@"hush"] boolValue] ? 0 : [_cfg[@"talk"] boolValue] && s >= 2 && s < 3 ? 0.001f : 0.1f;
+  for (int i = 0; i < 1600; i++) buf[i] = loud * sinf((float)(self->_fakeFrame * 1600 + i) * 2 * (float)M_PI * 220 / 48000);
   CMBlockBufferCreateWithMemoryBlock(NULL, NULL, sizeof buf, NULL, NULL, 0, sizeof buf, kCMBlockBufferAssureMemoryNowFlag, &bb);
   CMBlockBufferReplaceDataBytes(buf, bb, 0, sizeof buf);
   CMAudioSampleBufferCreateReadyWithPacketDescriptions(NULL, bb, fmt, 1600, pts, NULL, &sb);
@@ -417,7 +433,7 @@ static BOOL OverOwnWindow(CGPoint p) {
   _skipped = kCMTimeZero;
   _resumeAt = _lastVideo = _lastSys = _lastMic = _lastCam = kCMTimeInvalid;
   _writer = _camWriter = nil; _video = _sys = _mic = _cam = nil;
-  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0;
+  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0; _loud = [NSMutableData new];
   if ([cfg[@"synthetic"] boolValue]) [self openFake]; else [self openStream];
 }
 
@@ -495,6 +511,18 @@ void bs_rec_stop(void) {
     if (r->_state == RecStarting) { [r teardown]; r->_error = @"Stopped before the first frame arrived."; r->_state = RecFailed; }
     else if (r->_state == RecRunning) [r finishAs:RecDone];
   });
+}
+size_t bs_rec_loudness(double end, float *out, size_t cap) {
+  BSRecorder *r = Rec();
+  __block size_t n = 0;
+  dispatch_sync(r->_q, ^{
+    size_t have = r->_loud.length / sizeof(float), stop = end > 0 ? (size_t)(end / LOUD_STEP) : 0;
+    if (!have) return; // no microphone
+    n = MIN(cap, stop);
+    const float *all = r->_loud.bytes;
+    for (size_t i = 0; i < n; i++) { size_t at = stop - n + i; out[i] = at < have ? all[at] : 0; }
+  });
+  return n;
 }
 size_t bs_rec_status(uint8_t *out, size_t cap) {
   @autoreleasepool {

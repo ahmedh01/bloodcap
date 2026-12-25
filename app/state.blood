@@ -88,6 +88,8 @@ pub enum Msg {
     PauseRecord
     StopRecord
     DropRecord
+    /// Go back to before what was just said, and wait.
+    RedoThat
     GrabPanel
     KeepLeftover
     DropLeftover
@@ -142,7 +144,15 @@ pub struct Recording {
     pub mic_gone: str = ""
     /// The pause and stop shortcuts are ours, so the panel can show them.
     pub keys: bool = false
+    /// What "Redo that" leaves off the timeline.
+    pub skips: Vec<Skip> = []
 }
+
+/// Seconds that will reach the timeline, which is what the clock shows.
+pub fn Recording.kept(r: Recording) -> f64 { kept_seconds(r.skips, r.seconds) }
+
+/// "Redo that" was pressed, and the recording has not carried on yet.
+pub fn Recording.went_back(r: Recording) -> bool { r.paused && r.skips.len() > 0 && r.skips[r.skips.len() - 1].to >= r.seconds }
 
 /// What a shortcut pressed in any app does now. Stop during the countdown cancels, as the panel does.
 pub fn Recording.pressed(r: Recording, key: u32) -> Option<Msg> {
@@ -150,6 +160,7 @@ pub fn Recording.pressed(r: Recording, key: u32) -> Option<Msg> {
     match key {
         1 => if r.begun { .Some(.PauseRecord) } else { .None }
         2 => .Some(if r.begun { .StopRecord } else { .DropRecord })
+        3 => if r.begun { .Some(.RedoThat) } else { .None }
         _ => .None
     }
 }

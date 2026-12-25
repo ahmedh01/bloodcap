@@ -1,0 +1,146 @@
+/// "Redo that": leaving the last thing said off the timeline without stopping the recording.
+namespace studio
+
+/// Seconds of a recording to leave off the timeline. The recording itself keeps them.
+@derive(std.Json, Copy, Eq)
+pub struct Skip { pub from: f64, pub to: f64 }
+
+/// How much recording each loudness from the recorder covers.
+pub const LOUD_STEP: f64 = 0.05
+/// How many of them to look at: the last minute.
+pub const LOUD_COUNT: u64 = 1200
+/// How far to go back when the voice does not say.
+priv const PLAIN: f64 = 10.0
+/// The longest stretch of talking one press takes back.
+priv const FURTHEST: f64 = 30.0
+/// Quiet this long between words is a pause.
+priv const PAUSE: f64 = 0.5
+/// Anything shorter is a click or a cough, not talking.
+priv const NOISE: f64 = 0.15
+/// Talking has to add up to this much, so a muttered "oh" is not mistaken for the line.
+priv const SPOKEN: f64 = 0.4
+/// Quiet to keep after the last good word, and at most this much before the bad one.
+priv const TAIL: f64 = 0.25
+priv const LEAD: f64 = 1.0
+/// The webcam's first new picture comes a little after the recording carries on.
+priv const SETTLE: f64 = 0.05
+
+/// Which moments have talking in them. Empty when nobody can be told apart from the room.
+priv fn talking(loud: Vec<f32>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    if loud.len() == 0 { return out }
+    let order: Vec<u64> = []
+    for x in loud { order.push((std.num.clamp<f64>(x.to_f64(), 0.0, 1.0) * 1_000_000.0).to_u64()) }
+    order.sort()
+    let room = std.num.max<f64>(order[order.len() / 20].to_f64() / 1_000_000.0, 0.0005)
+    let voice = order[order.len() * 19 / 20].to_f64() / 1_000_000.0
+    if voice < 0.004 || voice < room * 4.0 { return out }
+    let line = std.f64.sqrt(room * voice)
+    for x in loud { out.push(x.to_f64() > line) }
+    // Drop what is too short to be a word.
+    let i: u64 = 0
+    while i < out.len() {
+        let end = i
+        while end < out.len() && out[end] { end += 1 }
+        if end > i && (end - i).to_f64() * LOUD_STEP < NOISE - 0.001 { for k in i..end { out[k] = false } }
+        i = end + 1
+    }
+    out
+}
+
+/// The second to go back to from `now`: the last pause before what was just said. `loud` ends at `now`.
+/// Never before `since`, where an earlier attempt began.
+pub fn go_back(loud: Vec<f32>, now: f64, since: f64) -> f64 {
+    let plain = std.num.max<f64>(now - PLAIN, since)
+    let talk = talking(loud)
+    let n = talk.len()
+    let said = 0.0
+    let quiet = 0.0
+    // Where the talking that is being taken back starts.
+    let start = now
+    for k in 0..n {
+        let at = now - (k + 1).to_f64() * LOUD_STEP
+        if at < since - 0.001 { break }
+        if talk[n - 1 - k] {
+            if said >= SPOKEN && quiet >= PAUSE - 0.001 {
+                let good = at + LOUD_STEP
+                return std.num.max<f64>(std.num.max<f64>(good + TAIL, start - LEAD), since)
+            }
+            said += LOUD_STEP
+            quiet = 0.0
+            start = at
+            if now - start > FURTHEST { return plain }
+        } else {
+            quiet += LOUD_STEP
+            if said < SPOKEN && now - at > PLAIN { return plain }
+        }
+    }
+    if said < SPOKEN { return plain }
+    // Nothing was said before it. A long quiet stretch may be a demonstration, so it stays.
+    if quiet >= PAUSE { std.num.max<f64>(start - LEAD, since) } else if now - since > n.to_f64() * LOUD_STEP { plain } else { since }
+}
+
+/// The second the next press goes back from, when the recording is at `now`.
+pub fn redo_from(skips: Vec<Skip>, now: f64) -> f64 {
+    if skips.len() == 0 { return now }
+    let last = skips[skips.len() - 1]
+    // Pressed again before carrying on, or with nothing said since.
+    if last.to >= now - MIN_CLIP { last.from } else { now }
+}
+
+/// Leaves out what was said up to `now`. Pressing it again without carrying on goes further back.
+/// `loud` ends at `redo_from`.
+pub fn take_back(skips: Vec<Skip>, loud: Vec<f32>, now: f64) -> Vec<Skip> {
+    let from = redo_from(skips, now)
+    let out: Vec<Skip> = []
+    for s in skips { if s.to < now - MIN_CLIP { out.push(s) } }
+    let since = if out.len() > 0 { out[out.len() - 1].to } else { 0.0 }
+    let to = go_back(loud, from, since)
+    // Back at the start of the last attempt means back to where that one went.
+    if out.len() > 0 && to - since < MIN_CLIP { let s = out.pop() ?? Skip { from: to, to }; out.push(Skip { from: s.from, to: now + SETTLE }) }
+    else { out.push(Skip { from: if to < MIN_CLIP { 0.0 } else { to }, to: now + SETTLE }) }
+    out
+}
+
+/// How long the timeline will be, `now` seconds into the recording.
+pub fn kept_seconds(skips: Vec<Skip>, now: f64) -> f64 {
+    let out = now
+    for s in skips { out -= std.num.max<f64>(std.num.min<f64>(s.to, now) - s.from, 0.0) }
+    std.num.max<f64>(out, 0.0)
+}
+
+/// Cuts the skipped seconds of a whole recording's clip out of the timeline.
+pub fn Project.leave_out(mut p: Project, clip: u64, skips: Vec<Skip>) fails { EditError } {
+    let .Some(ix) = p.clip_index(clip) else { fail EditError { message: "There is no clip $clip." } }
+    let at = p.clip_start(ix)
+    let end = p.clips[ix].end
+    // From the last one, so the earlier ones do not move.
+    for i in 0..skips.len() {
+        let s = skips[skips.len() - 1 - i]
+        let to = std.num.min<f64>(s.to, end)
+        if to - s.from >= 0.02 { p.cut_range(at + s.from, at + to)? }
+    }
+}
+
+/// Clicks in skipped seconds are not worth a zoom.
+pub fn without_clicks(samples: Vec<Sample>, skips: Vec<Skip>) -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    for s in samples {
+        let gone = false
+        for k in skips { if s.t >= k.from && s.t < k.to { gone = true } }
+        out.push(Sample { down: s.down && !gone, ..s })
+    }
+    out
+}
+
+priv const SKIPS: str = "skips.json"
+
+/// Kept next to the recording, so a crash does not lose them.
+pub fn save_skips(dir: str, id: str, skips: Vec<Skip>) needs { std.sys.Fs } fails { EditError } {
+    try { std.sys.Fs.write_atomic(media_path(dir, id, SKIPS), std.bytes.of_str(std.json.encode<Vec<Skip>>(skips)))? }
+    catch { e => fail EditError { message: "Could not go back: ${e.kind}" } }
+}
+
+pub fn load_skips(dir: str, id: str) -> Vec<Skip> needs { std.sys.Fs } {
+    std.json.decode<Vec<Skip>>(std.sys.Fs.read_text(media_path(dir, id, SKIPS)) ?? "") ?? []
+}

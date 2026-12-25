@@ -93,11 +93,11 @@ test "a zoom given in timeline seconds lands on the take under it" {
 
 test "shortcuts do what the recording can do right now" {
     let r = Recording { id: "take-1", dir: "", at: .None, begin_ns: 0 }
-    assert r.pressed(1) is .None && r.pressed(2) is .Some(.DropRecord)
+    assert r.pressed(1) is .None && r.pressed(2) is .Some(.DropRecord) && r.pressed(3) is .None
     r.begun = true
-    assert r.pressed(0) is .None && r.pressed(1) is .Some(.PauseRecord) && r.pressed(2) is .Some(.StopRecord)
+    assert r.pressed(0) is .None && r.pressed(1) is .Some(.PauseRecord) && r.pressed(2) is .Some(.StopRecord) && r.pressed(3) is .Some(.RedoThat)
     r.stopping = true
-    assert r.pressed(1) is .None && r.pressed(2) is .None
+    assert r.pressed(1) is .None && r.pressed(2) is .None && r.pressed(3) is .None
 }
 
 priv fn menu_ids(a: App) -> Vec<u64> {
@@ -115,7 +115,7 @@ test "the menu offers what can be done right now" {
     a.rec = .Some(Recording { id: "take-1", dir: "", at: .None, begin_ns: 0 })
     assert menu_ids(a) == [MENU_CANCEL, MENU_QUIT]
     a.rec = .Some(Recording { id: "take-1", dir: "", at: .None, begin_ns: 0, begun: true, paused: true })
-    assert menu_ids(a) == [MENU_STOP, MENU_PAUSE, MENU_QUIT] && a.menu().icon == "paused" && a.menu().busy
+    assert menu_ids(a) == [MENU_STOP, MENU_PAUSE, MENU_REDO, MENU_QUIT] && a.menu().icon == "paused" && a.menu().busy
     a.rec = .None
     a.picking = true
     assert menu_ids(a) == [MENU_QUIT] && !a.menu().busy
@@ -220,4 +220,12 @@ test "only a message about files can be clicked, and the next message clears it"
 test "the export message names the movie, or the folder of several" {
     assert export_note(["/x/a.mp4"]) == "Exported to /x/a.mp4"
     assert export_note(["/x/y/a-16x9.mp4", "/x/y/a-9x16.mp4"]) == "Exported 2 movies to /x/y/"
+}
+
+test "the recording clock shows what will reach the timeline" {
+    let r = Recording { id: "take-1", dir: "", at: .None, begin_ns: 0, begun: true, paused: true, seconds: 20.0, skips: [Skip { from: 12.0, to: 20.05 }] }
+    assert r.went_back() && close(r.kept(), 12.0)
+    r.paused = false
+    r.seconds = 25.05
+    assert !r.went_back() && close(r.kept(), 17.0)
 }

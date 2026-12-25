@@ -25,9 +25,14 @@ for t in 0.3 2.2 4.6 7.4; do ./build/bloodcap still Pause-Test $t "$T/still-$t.p
 ) & pids="$pids $!"
 python3 scripts/mcp_check.py build/bloodcap "$T/for-agent" & pids="$pids $!"
 ./build/bloodcap silence-check "$T/silence" & pids="$pids $!"
+mkdir -p "$T/redo-trash"
+BLOODCAP_HOME="$T/redo" BLOODCAP_TRASH="$T/redo-trash" ./build/bloodcap redo-check Redo & pids="$pids $!"
 for p in $pids; do wait "$p" || { echo "FAIL one of the checks above"; exit 1; }; done
 K="$T/for-ui/Pause-Test"
 python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["takes"]; assert t[2]["id"]=="take-3" and t[2]["duration"]>=4.5 and t[2]["zooms"], t' "$K/project.json" || { echo "FAIL a crashed recording is recovered"; exit 1; }
+[ "$(ls "$T/redo-trash" | wc -l)" -eq 2 ] || { echo "FAIL recordings deleted while recording or after a crash go to the Trash"; exit 1; }
+echo "ok   Redo that goes back to the pause and leaves the bad part out, also after a crash"
+echo "ok   a recording deleted while it runs, or after a crash, goes to the Trash"
 echo "ok   a silent microphone is noticed, and a working one is not"
 echo "ok   a crashed recording is recovered with its clicks"
 [ -f "$(echo "$T"/trash/*-Spare-Project/project.json)" ] && [ ! -e "$T/for-ui/Spare-Project" ] && [ ! -e "$K/takes/take-4" ] || { echo "FAIL a recording and a project go to the Trash"; exit 1; }

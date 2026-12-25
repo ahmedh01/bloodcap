@@ -16,6 +16,7 @@ pub extern service Engine {
     fn rec_resume() = "bs_rec_resume"
     fn rec_stop() = "bs_rec_stop"
     fn rec_status(mut out: [u8]) -> u64 = "bs_rec_status"
+    fn rec_loudness(end: f64, mut out: [f32]) -> u64 = "bs_rec_loudness"
     fn probe(path: [u8], mut out: [u8]) -> u64 = "bs_probe"
     fn preview_load(json: [u8], frames: [f32], max_side: u32) -> i32 = "bs_preview_load"
     fn preview_play() = "bs_preview_play"
@@ -78,6 +79,8 @@ pub struct RecConfig {
     pub synthetic: bool = false
     /// Its microphone hears nothing.
     pub hush: bool = false
+    /// Its microphone hears talking, with a pause from second 2 to 3.
+    pub talk: bool = false
     pub label: str = ""
     pub hue: u64 = 0
 }
@@ -137,6 +140,16 @@ pub fn mics() -> Mics needs { Engine } {
     let b = std.bytes.Bytes.zeroed(65536)
     let n = Engine.mics(mut b.slice_mut(0, 65536))
     std.json.decode<Mics>(to_text(mut b, n)) ?? Mics {}
+}
+
+/// How loud the microphone was in the last minute before recorded second `end`.
+pub fn rec_loudness(end: f64) -> Vec<f32> needs { Engine } {
+    let b: Vec<f32> = []
+    for _ in 0..LOUD_COUNT { b.push(0.0) }
+    let n = Engine.rec_loudness(end, mut b)
+    let out: Vec<f32> = []
+    for i in 0..n { out.push(b[i]) }
+    out
 }
 
 /// `.None` while the system is still listing.
