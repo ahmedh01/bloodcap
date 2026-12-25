@@ -250,6 +250,38 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+pub const CARD_W: f32 = 340.0
+pub const CARD_H: f32 = 452.0
+
+/// Next to the panel after "Redo that": where the recording carries on, to see and to hear.
+pub fn draw_card(a: App, mut v: ui.View<Msg>) {
+    let .Some(r) = a.rec else { return }
+    if !r.went_back() { return }
+    let from_start = r.kept() < MIN_CLIP
+    let secs = std.num.max<f64>(r.lost() + 0.5, 1.0).to_u64()
+    let st = v.style(ui.Style { bg: .Some(ink(NIGHT)), radius: 20.0, border_w: 1.0, border: .Some(veil(BRIGHT, 0.45)) })
+    v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st, pad: ui.Insets.all(16.0) }) { mut v =>
+        say(mut v, "title", if from_start { "Back to the start" } else { "Back to ${whole_clock(r.kept())}" }, 20.0, ui.FACE_BOLD, BONE)
+        say(mut v, "lost", if secs == 1 { "The last second is left out." } else { "The last $secs seconds are left out." }, 13.0, ui.FACE_REGULAR, MUTED)
+        v.col("shot", ui.Box { w: .Fill, h: .Fixed { pt: 192.0 }, align: .Center, justify: .Center }) { mut v =>
+            if r.picture != 0 {
+                let k = std.num.min<f32>(308.0 / r.shape.w, 192.0 / r.shape.h)
+                let edge = v.style(ui.Style { radius: 6.0, bg: .Some(ink(0x000000u32)) })
+                v.image_styled("picture", ui.Size { w: r.shape.w * k, h: r.shape.h * k }, ui.ImageId.external(ui.ExternalSlot { raw: CARD_SLOT }), edge)
+            } else { say(mut v, "none", "No picture from that far back", 12.5, ui.FACE_REGULAR, MUTED) }
+        }
+        if r.sound { press(mut v, "hear", if r.playing { "speaker.wave.2.fill" } else { "play.fill" }, if r.playing { "Playing what you kept" } else { "Hear it again" }, true, .Fill, 34.0, if r.playing { .On } else { .Quiet }, .HearAgain) }
+        if from_start { say(mut v, "next", "Set up the screen, then start again.", 12.5, ui.FACE_REGULAR, BONE) }
+        else { say(mut v, "next", "Make the screen look like this, then carry on.", 12.5, ui.FACE_REGULAR, BONE) }
+        v.space()
+        v.row("ways", ui.Box { gap: 8.0 }) { mut v =>
+            if !from_start { press(mut v, "further", "gobackward", "Go back further", true, .Fill, 34.0, .Quiet, .RedoThat) }
+            press(mut v, "keep", "", "Never mind", true, if from_start { .Fill } else { .Fixed { pt: 110.0 } }, 34.0, .Quiet, .KeepThat)
+        }
+        press(mut v, "go", "record.circle", "Resume and say it again", true, .Fill, 40.0, .Primary, .PauseRecord)
+    }
+}
+
 /// `m:ss`
 priv fn whole_clock(t: f64) -> str {
     let s = std.num.max<f64>(t, 0.0).to_u64()

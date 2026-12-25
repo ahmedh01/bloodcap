@@ -27,6 +27,14 @@ size_t   bs_rec_status(uint8_t *out, size_t cap); // JSON {state, seconds, error
 // The microphone's loudest sound, 0 to 1, in each 0.05 s before recorded second `end`, oldest first
 size_t   bs_rec_loudness(double end, float *out, size_t cap);
 
+// "Redo that": what the last few minutes sounded and looked like, in recorded seconds
+uint32_t bs_replay_play(double from, double to, uint32_t hush); // 0 when there is nothing to hear; hush plays it silently
+void     bs_replay_stop(void);
+uint32_t bs_replay_playing(void);
+uint64_t bs_replay_picture(double t); // CVPixelBufferRef, valid until the next call; 0 when there is none
+double   bs_beside_x(double w, double h); // where a window next to the recording panel goes
+double   bs_beside_y(double w, double h);
+
 // Media
 size_t   bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap);
 

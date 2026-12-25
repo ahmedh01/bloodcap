@@ -17,11 +17,17 @@ priv const FURTHEST: f64 = 30.0
 priv const PAUSE: f64 = 0.5
 /// Anything shorter is a click or a cough, not talking.
 priv const NOISE: f64 = 0.15
-/// Talking has to add up to this much, so a muttered "oh" is not mistaken for the line.
-priv const SPOKEN: f64 = 0.4
+/// Talking has to add up to a word before any quiet counts, so a muttered "oh" is not mistaken for the line.
+priv const WORD: f64 = 0.4
+/// People also stop in the middle of a sentence. A pause only ends one with this much talking after it,
+priv const SPOKEN: f64 = 1.5
+/// or when it is this long.
+priv const BREAK: f64 = 3.0
 /// Quiet to keep after the last good word, and at most this much before the bad one.
 priv const TAIL: f64 = 0.25
 priv const LEAD: f64 = 1.0
+/// How much of what was kept to play back.
+priv const LEAD_IN: f64 = 4.0
 /// The webcam's first new picture comes a little after the recording carries on.
 priv const SETTLE: f64 = 0.05
 
@@ -62,7 +68,7 @@ pub fn go_back(loud: Vec<f32>, now: f64, since: f64) -> f64 {
         let at = now - (k + 1).to_f64() * LOUD_STEP
         if at < since - 0.001 { break }
         if talk[n - 1 - k] {
-            if said >= SPOKEN && quiet >= PAUSE - 0.001 {
+            if (said >= SPOKEN - 0.001 && quiet >= PAUSE - 0.001) || (said >= WORD - 0.001 && quiet >= BREAK) {
                 let good = at + LOUD_STEP
                 return std.num.max<f64>(std.num.max<f64>(good + TAIL, start - LEAD), since)
             }
@@ -72,10 +78,10 @@ pub fn go_back(loud: Vec<f32>, now: f64, since: f64) -> f64 {
             if now - start > FURTHEST { return plain }
         } else {
             quiet += LOUD_STEP
-            if said < SPOKEN && now - at > PLAIN { return plain }
+            if said < WORD - 0.001 && now - at > PLAIN { return plain }
         }
     }
-    if said < SPOKEN { return plain }
+    if said < WORD - 0.001 { return plain }
     // Nothing was said before it. A long quiet stretch may be a demonstration, so it stays.
     if quiet >= PAUSE { std.num.max<f64>(start - LEAD, since) } else if now - since > n.to_f64() * LOUD_STEP { plain } else { since }
 }
@@ -107,6 +113,14 @@ pub fn kept_seconds(skips: Vec<Skip>, now: f64) -> f64 {
     let out = now
     for s in skips { out -= std.num.max<f64>(std.num.min<f64>(s.to, now) - s.from, 0.0) }
     std.num.max<f64>(out, 0.0)
+}
+
+/// The seconds to play so the user hears where the recording carries on: what was kept just before it.
+pub fn lead_in(skips: Vec<Skip>) -> (f64, f64) {
+    if skips.len() == 0 { return (0.0, 0.0) }
+    let to = skips[skips.len() - 1].from
+    let since = if skips.len() > 1 { skips[skips.len() - 2].to } else { 0.0 }
+    (std.num.max<f64>(to - LEAD_IN, since), to)
 }
 
 /// Cuts the skipped seconds of a whole recording's clip out of the timeline.

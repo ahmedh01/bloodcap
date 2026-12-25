@@ -90,6 +90,9 @@ pub enum Msg {
     DropRecord
     /// Go back to before what was just said, and wait.
     RedoThat
+    /// Leave nothing out after all.
+    KeepThat
+    HearAgain
     GrabPanel
     KeepLeftover
     DropLeftover
@@ -146,10 +149,21 @@ pub struct Recording {
     pub keys: bool = false
     /// What "Redo that" leaves off the timeline.
     pub skips: Vec<Skip> = []
+    /// `skips` from before it was pressed, for "Never mind".
+    pub before: Vec<Skip> = []
+    /// Where the card opens, the size of what is recorded, and what there is to show and hear on it.
+    pub card: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+    pub shape: ui.Size = ui.Size { w: 16.0, h: 9.0 }
+    pub picture: u64 = 0
+    pub sound: bool = false
+    pub playing: bool = false
 }
 
 /// Seconds that will reach the timeline, which is what the clock shows.
 pub fn Recording.kept(r: Recording) -> f64 { kept_seconds(r.skips, r.seconds) }
+
+/// Seconds this "Redo that" leaves out.
+pub fn Recording.lost(r: Recording) -> f64 { kept_seconds(r.before, r.seconds) - r.kept() }
 
 /// "Redo that" was pressed, and the recording has not carried on yet.
 pub fn Recording.went_back(r: Recording) -> bool { r.paused && r.skips.len() > 0 && r.skips[r.skips.len() - 1].to >= r.seconds }

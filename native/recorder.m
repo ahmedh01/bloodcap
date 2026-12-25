@@ -36,6 +36,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   uint64_t _fakeFrame;
   BOOL _heard;    // the microphone has made a sound
   double _loudAt; // and when it last did, in recorded seconds
+  BOOL _fresh;    // the held picture has not been remembered for "Redo that" yet
   NSMutableData *_loud; // floats: the loudest sound in each LOUD_STEP of the recording
 }
 
@@ -146,9 +147,14 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   if (_state == RecStarting) { _base = pts; _skipped = kCMTimeZero; _based = YES; _state = RecRunning; }
   CVPixelBufferRetain(px);
   if (_held) CVPixelBufferRelease(_held);
-  _held = px;
+  _held = px; _fresh = YES;
   CMTime t;
   if ([self map:pts to:&t]) [self putFrame:px at:t];
+  [self remember];
+}
+
+- (void)remember {
+  if (_fresh && _held && _based && !_paused && _state == RecRunning && BSReplayPicture(_held, [self seconds])) _fresh = NO;
 }
 
 - (void)takeAudio:(CMSampleBufferRef)sb input:(AVAssetWriterInput *)input last:(CMTime *)last {
@@ -171,6 +177,7 @@ static const double LOUD_STEP = 0.05;
   CMTime t;
   if (![self map:CMSampleBufferGetPresentationTimeStamp(sb) to:&t]) return;
   double from = CMTimeGetSeconds(t), len = CMTimeGetSeconds(CMSampleBufferGetDuration(sb));
+  BSReplaySound(sb, from);
   size_t a = (size_t)(from / LOUD_STEP), b = (size_t)((from + (len > 0 && len < 1 ? len : 0)) / LOUD_STEP);
   if (_loud.length < (b + 1) * sizeof(float)) _loud.length = (b + 1) * sizeof(float);
   float *all = _loud.mutableBytes;
@@ -347,6 +354,7 @@ static BOOL OverOwnWindow(CGPoint p) {
   dispatch_source_set_timer(_pointer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, NSEC_PER_MSEC);
   dispatch_source_set_event_handler(_pointer, ^{
     if (self->_state != RecRunning || self->_paused) return;
+    [self remember]; // a screen that has gone still sends no more frames
     if (self->_windowId && self->_pointerTick++ % 30 == 0) { // follow the window if it moves
       NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, self->_windowId));
       CGRect r;
@@ -433,7 +441,8 @@ static BOOL OverOwnWindow(CGPoint p) {
   _skipped = kCMTimeZero;
   _resumeAt = _lastVideo = _lastSys = _lastMic = _lastCam = kCMTimeInvalid;
   _writer = _camWriter = nil; _video = _sys = _mic = _cam = nil;
-  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0; _loud = [NSMutableData new];
+  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0; _loud = [NSMutableData new]; _fresh = NO;
+  BSReplayForget();
   if ([cfg[@"synthetic"] boolValue]) [self openFake]; else [self openStream];
 }
 

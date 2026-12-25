@@ -2,6 +2,7 @@
 namespace studio
 
 pub const SLOT: u32 = 1u32
+pub const CARD_SLOT: u32 = 2u32
 /// The height macOS gives a unified title bar, so its window buttons line up with ours.
 priv const TOP_H: f32 = 52.0
 /// Room for the red, yellow and green window buttons.

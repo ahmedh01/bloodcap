@@ -308,6 +308,23 @@ test "going back stops at the last pause in speaking" {
     assert close(go_back(first, 15.0, 0.0), 11.0)
 }
 
+test "one word after a hesitation takes the whole sentence back" {
+    // From a real recording: "Pause for a second. | And then, | say a sentence | badly".
+    let real = loudness_of([(1.4, true), (1.45, false), (2.0, true), (0.45, false), (1.5, true), (1.0, false), (0.6, true), (1.9, false)])
+    assert close(go_back(real, 10.3, 0.0), 1.85)
+    // One word after a long quiet demonstration is a line of its own.
+    let demo = loudness_of([(3.0, true), (6.0, false), (0.8, true), (0.4, false)])
+    assert close(go_back(demo, 10.2, 0.0), 8.0)
+}
+
+test "what is played back is what was kept just before" {
+    assert lead_in([]) == (0.0, 0.0)
+    let (a, b) = lead_in([Skip { from: 12.0, to: 15.0 }])
+    assert close(a, 8.0) && close(b, 12.0)
+    let (c, d) = lead_in([Skip { from: 12.0, to: 15.0 }, Skip { from: 17.0, to: 20.0 }])
+    assert close(c, 15.0) && close(d, 17.0)
+}
+
 test "a quiet voice in a quiet room is still a voice" {
     let line: Vec<f32> = []
     for x in loudness_of([(3.0, true), (1.0, false), (2.0, true)]) { line.push(if x > 0.1 { 0.012 } else { 0.0004 }) }

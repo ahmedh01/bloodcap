@@ -2,7 +2,7 @@
 namespace studio
 
 @derive(Copy, Eq)
-pub enum Win { Main, Hud }
+pub enum Win { Main, Hud, Card }
 
 priv const SECOND: u64 = 1_000_000_000
 
@@ -250,6 +250,8 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     r.seconds = s.seconds
     r.paused = s.state == "paused"
     r.silent = s.silent() && !r.paused
+    r.playing = Engine.replay_playing() == 1u32
+    if r.playing && !r.went_back() { Engine.replay_stop() }
     if s.state == "failed" { a.tell(s.error); a.offer_leftover(); return }
     if s.state != "done" { a.rec = .Some(move r); return }
     if r.drop {
@@ -296,8 +298,44 @@ priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
     if s.state != "paused" { return } // its first picture has not come yet
     let skips = take_back(now.skips, rec_loudness(redo_from(now.skips, s.seconds)), s.seconds)
     save_skips(now.dir, now.id, skips)?
+    let first = !now.went_back()
+    let picture = Engine.replay_picture(lead_in(skips).1)
+    let (w, h) = (CARD_W.to_f64(), CARD_H.to_f64())
+    let card = if first { ui.app.Point { x: Engine.beside_x(w, h).to_f32(), y: Engine.beside_y(w, h).to_f32() } } else { now.card }
     let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
-    if move held is .Some(r) { a.rec = .Some(Recording { skips: move skips, paused: true, sure: false, seconds: s.seconds, ..r }) }
+    if move held is .Some(r) {
+        let before = if first { r.skips.clone() } else { r.before.clone() }
+        a.rec = .Some(Recording { skips: move skips, before: move before, card, picture, shape: ui.Size { w: std.num.max<f32>(s.width.to_f32(), 1.0), h: std.num.max<f32>(s.height.to_f32(), 1.0) }, paused: true, sure: false, seconds: s.seconds, ..r })
+    }
+    a.play_lead_in()
+}
+
+/// Plays what was said just before the place it went back to.
+priv fn App.play_lead_in(mut a: App) needs { Engine } {
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    let .Some(r) = move held else { return }
+    if r.went_back() {
+        let (from, to) = lead_in(r.skips)
+        r.sound = Engine.replay_play(from, to, if a.cfg.synthetic { 1u32 } else { 0u32 }) == 1u32
+        r.playing = r.sound
+    }
+    a.rec = .Some(move r)
+}
+
+/// "Never mind": everything stays in, and the recording stays paused.
+priv fn App.keep_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError } {
+    let .Some(now) = a.rec else { return }
+    if !now.went_back() { return }
+    Engine.replay_stop()
+    save_skips(now.dir, now.id, now.before)?
+    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+    if move held is .Some(r) { a.rec = .Some(Recording { skips: r.before.clone(), before: [], playing: false, ..r }) }
+}
+
+/// The playback stops first, so the microphone does not hear it.
+priv fn carry_on() needs { Engine } {
+    Engine.replay_stop()
+    Engine.rec_resume()
 }
 
 priv fn App.mark(mut a: App, stopping: bool, drop: bool, sure: bool) {
@@ -499,7 +537,9 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             a.picking = true
             Engine.area_open(a.area.display.to_u32(), a.area.x, a.area.y, a.area.w, a.area.h)
         }
-        .PauseRecord => if a.rec is .Some(r) { if r.paused { Engine.rec_resume() } else { Engine.rec_pause() } }
+        .PauseRecord => if a.rec is .Some(r) { if r.paused { carry_on() } else { Engine.rec_pause() } }
+        .KeepThat => a.keep_that()?
+        .HearAgain => a.play_lead_in()
         .RedoThat => a.redo_that()?
         .GrabPanel => {
             Engine.panel_grab()
@@ -633,7 +673,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
         }
         let .Some(r) = a.rec else { fail EditError { message: "Nothing is being recorded." } }
         if q.verb == "pause" { if !r.paused { Engine.rec_pause() }; return Answer { ok: true, text: "Paused at ${clock(r.kept())}." } }
-        if q.verb == "resume" { if r.paused { Engine.rec_resume() }; return Answer { ok: true, text: "Recording again." } }
+        if q.verb == "resume" { if r.paused { carry_on() }; return Answer { ok: true, text: "Recording again." } }
         if q.verb == "stop" { a.perform(mut d, .StopRecord)?; return Answer { ok: true, text: "Stopping." } }
         fail EditError { message: "Unknown request ${q.verb}." }
     } catch { e => Answer { ok: false, text: e.message.clone() } }
@@ -662,6 +702,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         a.tend_recording(mut d)
         if a.rec is .None {
             Engine.keys_off()
+            Engine.replay_stop()
             show_outline(Area {})
             a.list()
             if mine { a.shown = true }
@@ -712,6 +753,8 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
     0
 }
 
+priv fn App.card_picture(a: App) -> u64 { if a.rec is .Some(r) { if r.went_back() { return r.picture } }; 0 }
+
 priv fn App.moving_panel(a: App) -> bool { if a.rec is .Some(r) { r.moving } else { false } }
 
 priv fn busy(a: App, d: Desk) -> bool { a.playing || a.stale || a.now_ns < d.hot_until || a.todo.len() > 0 }
@@ -729,12 +772,18 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
             kind: .OverlayHud { size: ui.app.Size { w: HUD_W, h: HUD_H }, origin: .Some(rec.spot) }
             screen_share_private: true
         })
+        if rec.went_back() && !rec.stopping {
+            sh.window_with(.Card, "$PRODUCT went back", ui.app.WindowSpec {
+                kind: .OverlayHud { size: ui.app.Size { w: CARD_W, h: CARD_H }, origin: .Some(rec.card) }
+                screen_share_private: true
+            })
+        }
     }
     sh.every("turn", std.time.millis(if hot { 8 } else if a.listening && !recording { 50 } else if recording || a.picking { 80 } else { 200 }), .Tick)
 }
 
 pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
-    match id { .Main => draw_main(a, mut v), .Hud => draw_hud(a, mut v) }
+    match id { .Main => draw_main(a, mut v), .Hud => draw_hud(a, mut v), .Card => draw_card(a, mut v) }
 }
 
 priv fn App.start(mut a: App) needs { std.sys.Host } {
@@ -764,6 +813,8 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
         if px != 0 {
             let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } }
         }
+        let shot = a.card_picture()
+        if shot != 0 { let _ = r.with_window(.Card) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: CARD_SLOT }, .PixelBuffer, shot, true) } } }
         if px != 0 || busy(a, d) || a.listening || a.rec is .Some(_) || a.exporting is .Some(_) { r.invalidate_all() }
     }
     if a.rec is .Some(rec) {
@@ -804,6 +855,13 @@ pub fn redo_check(name: str) needs { Engine, std.sys.Host } fails { EditError } 
     a.run_until(mut d, 1.0) { _a => false }
     let at = if a.rec is .Some(r) { if r.went_back() { r.kept() } else { -1.0 } } else { -1.0 }
     if at < 2.1 || at > 2.4 { fail EditError { message: "It went back to $at, not to the pause at 2 seconds." } }
+    if a.rec is .Some(r) { if !r.sound || !r.playing || r.picture == 0 || r.lost() < 2.0 { fail EditError { message: "There was nothing to hear or see where it went back to." } } }
+    a.on(.KeepThat)
+    a.run_until(mut d, 0.2) { _a => false }
+    if a.rec is .Some(r) { if r.went_back() || !r.paused || r.kept() < 4.4 || Engine.replay_playing() == 1u32 { fail EditError { message: "Never mind did not keep everything." } } }
+    if load_skips(dir, "take-1").len() != 0 { fail EditError { message: "Never mind left something out on the disk." } }
+    a.on(.RedoThat)
+    a.run_until(mut d, 0.2) { _a => false }
     a.on(.PauseRecord)
     a.run_until(mut d, 5.0) { a => if a.rec is .Some(r) { r.kept() >= 4.5 } else { false } }
     a.on(.StopRecord)
@@ -863,6 +921,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
     let shown: u64 = 0
     let kept: u64 = 0
     let gone = ""
+    let looks: u64 = 0
     let since = mono_ns()
     let begun = since
     while r.next(mut a, { a, mut sh => shell(a, mut sh, true) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
@@ -880,6 +939,8 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             a.level = 0.6
         }
         if px != 0 { let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } } }
+        let shot = a.card_picture()
+        if shot != 0 { let _ = r.with_window(.Card) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: CARD_SLOT }, .PixelBuffer, shot, true) } } }
         r.invalidate_all()
         Engine.pump(0.008)
         if a.now_ns - begun > 75 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
@@ -898,10 +959,10 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if a.rec is .Some(r) { if r.skips.len() > 0 { "went back" } else { "paused" } } else { "paused" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
-            let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" || picture == "went back" { .Hud } else { .Main }
+            let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else { .Main }
             let saved = false
             let _ = r.with_window(win) { mut w =>
                 let size = w.pixel_size()
@@ -930,13 +991,17 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             7 => ()
             9 => a.on(.PauseRecord)
             10 => {
-                // Only for its picture: what is really left out is read from the disk.
-                if a.rec is .Some(r) { if r.skips.len() == 0 {
-                    a.rec = .Some(Recording { skips: [Skip { from: 0.4, to: r.seconds + 1.0 }], ..r.clone() })
+                if looks == 0 { looks = 1; a.on(.RedoThat); continue }
+                if looks == 1 {
+                    // As it would look later in a long recording. What is really left out is read from the disk.
+                    looks = 2
+                    if a.rec is .Some(r) { if r.picture == 0 { std.sys.Stdio.eprintln("ui-check: going back had no picture"); return 1 } }
+                    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+                    if move held is .Some(r) { a.rec = .Some(Recording { before: [], skips: [Skip { from: r.seconds - 0.4, to: r.seconds + 1.0 }], sound: true, playing: true, ..r }) }
                     continue
-                } }
-                let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
-                if move held is .Some(r) { a.rec = .Some(Recording { skips: [], ..r }) }
+                }
+                if looks == 2 { looks = 3; a.on(.KeepThat); continue }
+                if a.rec is .Some(r) { if r.went_back() || !r.paused { std.sys.Stdio.eprintln("ui-check: Never mind did not keep everything"); return 1 } }
                 a.on(.PauseRecord)
             }
             11 => a.on(.StopRecord)

@@ -8,6 +8,10 @@
 
 BOOL BSOverMenuIcon(CGPoint p); // any thread
 float BSPeak(CMSampleBufferRef sb);
+// What "Redo that" plays and shows. Seconds are recorded ones
+void BSReplayForget(void);
+void BSReplaySound(CMSampleBufferRef sb, double at);
+BOOL BSReplayPicture(CVPixelBufferRef px, double at);
 void BSMicHeard(float peak); // any thread
 extern _Atomic long BSOutlineWindow; // window number of the outline around a recorded area
 

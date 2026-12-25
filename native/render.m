@@ -734,6 +734,17 @@ static NSPoint PanelSpot(double w, double h) {
 }
 double bs_panel_x(double w, double h) { return PanelSpot(w, h).x; }
 double bs_panel_y(double w, double h) { return PanelSpot(w, h).y; }
+static NSPoint Beside(double w, double h) {
+  NSWindow *p = Panel();
+  NSRect f = p ? p.frame : (NSRect){PanelSpot(60, 324), {60, 324}};
+  NSRect v = ScreenAt(NSMakePoint(NSMidX(f), NSMidY(f))).visibleFrame;
+  CGFloat x = NSMinX(f) - kPanelGap - w;
+  if (x < NSMinX(v) + kPanelGap) x = NSMaxX(f) + kPanelGap;
+  CGFloat y = MIN(MAX(NSMidY(f) - h / 2, NSMinY(v) + kPanelGap), NSMaxY(v) - h - kPanelGap);
+  return NSMakePoint(round(x), round(y));
+}
+double bs_beside_x(double w, double h) { return Beside(w, h).x; }
+double bs_beside_y(double w, double h) { return Beside(w, h).y; }
 void bs_panel_grab(void) { g_grabMouse = NSEvent.mouseLocation; g_grabOrigin = Panel().frame.origin; }
 uint32_t bs_panel_drag(void) {
   NSWindow *p = Panel();
