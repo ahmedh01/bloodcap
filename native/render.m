@@ -615,6 +615,27 @@ size_t bs_pick_video(uint8_t *out, size_t cap) {
 void bs_reveal(const uint8_t *path, size_t n) {
   [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:BSStr(path, n)]]];
 }
+int32_t bs_trash(const uint8_t *path, size_t n) {
+  @autoreleasepool {
+    NSURL *u = [NSURL fileURLWithPath:BSStr(path, n)];
+    const char *instead = getenv("BLOODCAP_TRASH");
+    if (instead) {
+      NSString *to = [@(instead) stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingFormat:@"-%@", u.lastPathComponent]];
+      return [NSFileManager.defaultManager moveItemAtURL:u toURL:[NSURL fileURLWithPath:to] error:nil] ? 0 : -1;
+    }
+    return [NSFileManager.defaultManager trashItemAtURL:u resultingItemURL:nil error:nil] ? 0 : -1;
+  }
+}
+uint64_t bs_folder_bytes(const uint8_t *path, size_t n) {
+  @autoreleasepool {
+    uint64_t sum = 0;
+    for (NSURL *u in [NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:BSStr(path, n)] includingPropertiesForKeys:@[NSURLFileSizeKey] options:0 errorHandler:nil]) {
+      NSNumber *size;
+      if ([u getResourceValue:&size forKey:NSURLFileSizeKey error:nil]) sum += size.unsignedLongLongValue;
+    }
+    return sum;
+  }
+}
 int32_t bs_png(const uint8_t *px, size_t n, uint32_t w, uint32_t h, const uint8_t *out, size_t outN) {
   if (n < (size_t)w * h * 4 || !w || !h) return -1;
   @autoreleasepool {

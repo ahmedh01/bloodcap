@@ -219,3 +219,13 @@ test "an um counted as the start of a word is split off" {
     assert w.len() == 3 && w[1].text == "um" && w[1].t1 < 2.4
     assert w[2].text == "then" && w[2].t0 > 2.38 && w[2].t0 < 2.5 && close(w[2].t1, 2.8)
 }
+
+test "a recording in use cannot be dropped" {
+    let p = two_takes()?
+    let was = p.clone()
+    let refused: Option<()> = try p.drop_take("a")
+    assert refused is .None && p == was
+    p.remove(p.clips[0].id)?
+    p.drop_take("a")?
+    assert p.takes.len() == 1 && p.takes[0].id == "b" && p.clips.len() == 1
+}

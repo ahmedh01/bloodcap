@@ -30,6 +30,8 @@ Projects live in `~/Movies/BloodCap`.
 | Choose a microphone | Click its name in the record sheet. The bar next to it shows how loud it is. If the one you chose is not connected, the Mac's own choice is used and BloodCap says so |
 | Notice a dead microphone | The recording panel says "No sound" after 5 seconds of nothing, or 15 once it has worked. The recording carries on |
 | Get back a recording after a crash | Open the project; it offers what was saved. Up to the last 5 seconds can be missing |
+| Use a recording again | Open the Clip tab. Recordings that are not on the timeline are listed at the bottom, also ones that undo dropped. + adds one to the end |
+| Delete a recording or a project | The bin next to it. BloodCap asks first, then moves it to the Trash |
 | Pause and resume | The small panel at the right edge while recording. Drag it anywhere; it stays there next time |
 | Pause or stop from any app | Control-Option-Command-P pauses and resumes, Control-Option-Command-S stops. Only while recording |
 | Reorder, trim | Drag a clip, or its edges |

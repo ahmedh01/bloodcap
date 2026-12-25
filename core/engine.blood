@@ -34,6 +34,8 @@ pub extern service Engine {
     fn transcribe_poll(mut out: [u8]) -> u64 = "bs_transcribe_poll"
     fn pick_video(mut out: [u8]) -> u64 = "bs_pick_video"
     fn reveal(path: [u8]) = "bs_reveal"
+    fn trash(path: [u8]) -> i32 = "bs_trash"
+    fn folder_bytes(path: [u8]) -> u64 = "bs_folder_bytes"
     fn png(px: [u8], w: u32, h: u32, out: [u8]) -> i32 = "bs_png"
     fn panel_x(w: f64, h: f64) -> f64 = "bs_panel_x"
     fn panel_y(w: f64, h: f64) -> f64 = "bs_panel_y"
@@ -224,13 +226,27 @@ pub fn find_leftover(dir: str, p: Project) -> Option<(str, f64)> needs { Engine,
     .None
 }
 
+/// Recordings on disk that the project does not know: dropped by undo, or by a crash.
+pub fn stray_takes(dir: str, p: Project) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("$dir/takes") ?? [] {
+        if e.name.starts_with("take-") && p.take_index(e.name) is .None { out.push(e.name.clone()) }
+    }
+    out.sort()
+    out
+}
+
 /// Describes a finished recording from the files the recorder left in its folder.
 pub fn finished_take(dir: str, id: str, name: str) -> Take needs { Engine, std.sys.Fs } fails { EditError } {
-    let m = probe(media_path(dir, id, "screen.mov"))?
+    let video = "screen.mov"
+    if !(std.sys.Fs.exists(media_path(dir, id, video)) ?? false) {
+        for e in std.sys.Fs.list("$dir/takes/$id") ?? [] { if e.name.starts_with("import.") { video = e.name.clone() } }
+    }
+    let m = probe(media_path(dir, id, video))?
     let camera: Option<Media> = if std.sys.Fs.exists(media_path(dir, id, "camera.mov")) ?? false { try probe(media_path(dir, id, "camera.mov")) } else { .None }
     Take {
-        id: id.clone(), name: name.clone(), video: "screen.mov", camera: if camera is .Some(_) { "camera.mov" } else { "" }
-        pointer: "pointer.bin", duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks
+        id: id.clone(), name: name.clone(), video: video.clone(), camera: if camera is .Some(_) { "camera.mov" } else { "" }
+        pointer: if video == "screen.mov" { "pointer.bin" } else { "" }, duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks
     }
 }
 

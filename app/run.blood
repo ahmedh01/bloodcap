@@ -57,6 +57,7 @@ pub fn App.open(mut a: App, dir: str) needs { Engine, std.sys.Fs } {
             a.unsaved = false
             a.stale = true
             a.exported = ""
+            a.strays = []
             a.settle()
             a.offer_leftover()
         }
@@ -72,6 +73,57 @@ priv fn App.offer_leftover(mut a: App) needs { Engine, std.sys.Fs } {
         a.leftover = .Some(Leftover { id: id.clone(), seconds })
         a.sheet = .Leftover
     }
+}
+
+/// Finds recordings the project does not know. They are only opened when the list changes.
+priv fn App.find_strays(mut a: App) needs { Engine, std.sys.Fs } {
+    let ids = stray_takes(a.dir, a.p)
+    let same = ids.len() == a.strays.len()
+    if same { for i in 0..ids.len() { if a.strays[i].id != ids[i] { same = false } } }
+    if same { return }
+    let out: Vec<Spare> = []
+    for id in ids {
+        let t: Option<Take> = try finished_take(a.dir, id, "")
+        let seconds = if t is .Some(x) { x.duration } else { 0.0 }
+        out.push(Spare { id: id.clone(), name: if seconds < MIN_CLIP { "Damaged recording" } else { "Kept recording" }, seconds: if seconds < MIN_CLIP { 0.0 } else { seconds } })
+    }
+    a.strays = move out
+}
+
+priv fn size_text(bytes: u64) -> str {
+    let mb = bytes / 1_000_000
+    if mb >= 1000 { "${mb / 1000}.${mb % 1000 / 100} GB" } else if mb >= 1 { "$mb MB" } else { "less than 1 MB" }
+}
+
+/// Moves what the user just agreed to into the Trash.
+priv fn App.trash(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } fails { EditError } {
+    let held = std.mem.replace<Option<Doom>>(mut a.doom, .None)
+    a.sheet = .Closed
+    let .Some(x) = move held else { return }
+    if a.rec is .Some(_) { fail EditError { message: "Stop the recording first." } }
+    if a.exporting is .Some(_) { fail EditError { message: "Wait for the export to finish first." } }
+    if a.hearing.len() > 0 || d.hearing.len() > 0 { fail EditError { message: "Wait for the transcribing to finish first." } }
+    if x.folder.len() > 0 {
+        if Engine.trash("${root_dir()}/${x.folder}") != 0 { fail EditError { message: "Could not move ${x.name} to the Trash." } }
+        a.list()
+        a.tell("${x.name} is in the Trash.")
+        return
+    }
+    if a.p.uses(x.take) { fail EditError { message: "That recording is on the timeline. Delete its clips first." } }
+    a.save()
+    if a.unsaved { return } // it said why
+    // The project lets go first, so it can never point at files that are gone.
+    if a.p.take_index(x.take) is .Some(_) {
+        update(a.dir) { mut p => { p.drop_take(x.take)? } }?
+        a.p = load(a.dir)?
+    }
+    a.forget_history(x.take)
+    d.pointers = []
+    a.stale = true
+    a.settle()
+    if Engine.trash("${a.dir}/takes/${x.take}") != 0 { fail EditError { message: "Could not move ${x.name} to the Trash." } }
+    a.find_strays()
+    a.tell("${x.name} is in the Trash.")
 }
 
 /// Puts a finished recording on the timeline.
@@ -416,6 +468,36 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             a.tell("Recording deleted.")
             a.offer_leftover()
         }
+        .UseSpare { id } => {
+            if a.rec is .Some(_) { return }
+            if a.p.take_index(id) is .Some(ti) {
+                let end = a.p.takes[ti].duration
+                let made: u64 = 0
+                a.edit("") { mut p => { made = p.place(id, 0.0, end, .None)? } }?
+                a.clip = made
+                a.playhead = a.p.clip_start(a.p.clip_index(made) ?? 0)
+            } else { a.file_take(mut d, id, .None)? }
+            Engine.preview_seek(a.playhead)
+        }
+        .AskSpare { id } => {
+            if a.rec is .Some(_) { return }
+            for s in a.spares() {
+                if s.id != id { continue }
+                let size = size_text(Engine.folder_bytes("${a.dir}/takes/$id"))
+                a.doom = .Some(Doom { take: id.clone(), name: s.name.clone(), note: if s.seconds > 0.0 { "${clock(s.seconds)} long, $size." } else { "$size." } })
+                a.sheet = .Doom
+            }
+        }
+        .AskProject { folder, name } => {
+            if a.rec is .Some(_) || a.dir.len() > 0 { return }
+            let dir = "${root_dir()}/$folder"
+            let movies = (std.sys.Fs.list("$dir/exports") ?? []).len()
+            let size = size_text(Engine.folder_bytes(dir))
+            let what = if movies == 0 { "its recordings" } else if movies == 1 { "its recordings and 1 exported movie" } else { "its recordings and $movies exported movies" }
+            a.doom = .Some(Doom { folder: folder.clone(), name: name.clone(), note: "This includes $what, $size in all." })
+            a.sheet = .Doom
+        }
+        .Trash => a.trash(mut d)?
         .Import => a.import(mut d)?
         .AutoZoom => {
             if d.pointers.len() != a.p.takes.len() { d.pointers = load_pointers(a.dir, a.p) }
@@ -550,6 +632,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         for (id, q) in take_asks() { answer(id, a.serve(mut d, q)) }
         if a.now_ns >= a.last_edit_ns + SECOND / 3 { a.save() }
         a.watch()
+        if a.dir.len() > 0 && a.rec is .None && a.panel is .Clip { a.find_strays() }
         if a.sheet is .Record && !a.cfg.synthetic { a.mics = mics() }
         let menu = std.json.encode<MenuLook>(a.menu())
         if menu != d.menu { Engine.menu_set(menu); d.menu = move menu }
@@ -648,6 +731,8 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
     a.cfg.synthetic = true
     let step: u64 = 0
     let shown: u64 = 0
+    let kept: u64 = 0
+    let gone = ""
     let since = mono_ns()
     let begun = since
     while r.next(mut a, { a, mut sh => shell(a, mut sh, true) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
@@ -667,8 +752,8 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         if px != 0 { let _ = r.with_window(.Main) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: SLOT }, .PixelBuffer, px, true) } } }
         r.invalidate_all()
         Engine.pump(0.008)
-        if a.now_ns - begun > 40 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
-        if a.now_ns - since < SECOND * 6 / 5 { continue }
+        if a.now_ns - begun > 60 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
+        if a.now_ns - since < (if step > 15 { SECOND * 3 / 5 } else { SECOND * 6 / 5 }) { continue }
         since = a.now_ns
         if step == 1 && a.leftover is .Some(l) {
             std.sys.Stdio.eprintln("ui-check: recovering ${l.id}, ${clock(l.seconds)}")
@@ -683,7 +768,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.mic_list { "mics" } else { "record" }, 6 => "export", 8 => "hud", 9 => "recording", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.mic_list { "mics" } else { "record" }, 6 => "export", 8 => "hud", 9 => "recording", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else { .Main }
@@ -722,6 +807,43 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                 if !a.playing || a.playhead < 0.5 || a.playhead > 2.0 { std.sys.Stdio.eprintln("ui-check: playback is at ${a.playhead}"); return 1 }
                 a.on(.Undo)
                 a.on(.Undo)
+                a.on(.Pick { clip: a.p.clips[0].id })
+            }
+            // The recording undo dropped is offered, goes back on, comes off again and into the Trash.
+            16 => {
+                let s = a.spares()
+                if s.len() != 1 || s[0].seconds < 1.0 { std.sys.Stdio.eprintln("ui-check: ${s.len()} unused recordings, not 1"); return 1 }
+                a.on(.UseSpare { id: s[0].id.clone() })
+            }
+            17 => {
+                if a.spares().len() != 0 || a.clip == 0 { std.sys.Stdio.eprintln("ui-check: the unused recording did not go back on: ${a.toast}"); return 1 }
+                a.on(.Delete)
+            }
+            18 => if a.spares().len() == 1 { a.on(.AskSpare { id: a.spares()[0].id.clone() }) }
+            19 => {
+                if a.doom is .None { std.sys.Stdio.eprintln("ui-check: nothing was asked"); return 1 }
+                a.on(.Undo) // the clip is back, so agreeing now must do nothing
+                a.on(.Trash)
+            }
+            20 => {
+                let c = a.p.clips[a.p.clips.len() - 1].clone()
+                if a.spares().len() != 0 || !a.toast.contains("on the timeline") { std.sys.Stdio.eprintln("ui-check: a recording in use was not kept"); return 1 }
+                a.on(.Pick { clip: c.id })
+                a.on(.Delete)
+                a.on(.AskSpare { id: c.take.clone() })
+            }
+            21 => { if a.doom is .Some(x) { gone = x.take.clone() }; a.on(.Trash) }
+            22 => {
+                let left = a.spares().len()
+                for q in a.undo { if q.take_index(gone) is .Some(_) { left += 1 } }
+                if gone.len() == 0 || left != 0 || a.p.take_index(gone) is .Some(_) { std.sys.Stdio.eprintln("ui-check: $gone was not forgotten: ${a.toast}"); return 1 }
+                kept = a.p.clips.len()
+                a.on(.Home)
+            }
+            23 => a.on(.AskProject { folder: "Spare-Project", name: "Spare Project" })
+            24 => a.on(.Trash)
+            25 => {
+                if a.cards.len() != 1 { std.sys.Stdio.eprintln("ui-check: the project was not removed: ${a.toast}"); return 1 }
                 r.request_quit()
             }
             _ => ()
@@ -730,6 +852,6 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
     }
     a.save()
     if !a.has_frame { std.sys.Stdio.eprintln("ui-check: the preview never got a video frame"); return 1 }
-    std.sys.Stdio.eprintln("ui-check: $shown pictures, ${a.p.clips.len()} clips, ${clock(a.p.duration())}")
+    std.sys.Stdio.eprintln("ui-check: $shown pictures, $kept clips")
     0
 }

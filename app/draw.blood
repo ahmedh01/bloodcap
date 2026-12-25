@@ -15,6 +15,7 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.dir.len() == 0 { draw_home(a, mut v) } else { draw_editor(a, mut v) }
         if a.sheet is .Record { draw_record_sheet(a, mut v) }
         if a.sheet is .Leftover { draw_leftover_sheet(a, mut v) }
+        if a.sheet is .Doom { draw_doom_sheet(a, mut v) }
         if a.sheet is .Export { draw_export_sheet(a, mut v) }
         if a.toast.len() > 0 { draw_toast(a, mut v) }
     }
@@ -50,14 +51,18 @@ priv fn draw_home(a: App, mut v: ui.View<Msg>) {
             v.scroll("cards", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
                 for i in 0..a.cards.len() {
                     let c = a.cards[i]
-                    let st = v.style(ui.Style { bg: .Some(ink(PANEL)), hover_bg: .Some(ink(RAISED)), radius: 10.0, pad: ui.Insets.xy(18.0, 14.0) })
-                    v.row_ix(i, ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
-                        v.on_click(.Open { name: c.folder.clone() })
-                        v.system_symbol("s", "film", 22.0, 16.0, 1u8, .Color { color: ink(BRIGHT) })
-                        say(mut v, "name", c.name, 14.5, ui.FACE_MEDIUM, BONE)
-                        v.space()
-                        say(mut v, "clips", if c.clips == 1 { "1 clip" } else { "${c.clips} clips" }, 12.5, ui.FACE_REGULAR, MUTED)
-                        say(mut v, "time", clock(c.seconds), 12.5, ui.FACE_MONO, MUTED)
+                    let st = v.style(ui.Style { bg: .Some(ink(PANEL)), hover_bg: .Some(ink(RAISED)), radius: 10.0 })
+                    // The button sits beside what opens the project, not on it, so one never does the other.
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                        v.row("open", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                            v.on_click(.Open { name: c.folder.clone() })
+                            v.system_symbol("s", "film", 22.0, 16.0, 1u8, .Color { color: ink(BRIGHT) })
+                            say(mut v, "name", c.name, 14.5, ui.FACE_MEDIUM, BONE)
+                            v.space()
+                            say(mut v, "clips", if c.clips == 1 { "1 clip" } else { "${c.clips} clips" }, 12.5, ui.FACE_REGULAR, MUTED)
+                            say(mut v, "time", clock(c.seconds), 12.5, ui.FACE_MONO, MUTED)
+                        }
+                        icon(mut v, "trash", "trash", "Move ${c.name} to the Trash", false, .AskProject { folder: c.folder.clone(), name: c.name.clone() })
                     }
                 }
             }
@@ -234,6 +239,21 @@ priv fn side_clip(a: App, mut v: ui.View<Msg>) {
         press(mut v, "delete", "trash", "Delete zoom", true, .Fill, 32.0, .Quiet, .Delete)
     } else {
         say(mut v, "none", "Click a clip or a zoom in the timeline.", 12.5, ui.FACE_REGULAR, MUTED)
+    }
+    let spares = a.spares()
+    if spares.len() == 0 { return }
+    heading(mut v, "spare", "Not on the timeline")
+    for i in 0..spares.len() {
+        let s = spares[i]
+        let st = v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 8.0 })
+        v.row_at("spare row", i, ui.Box { h: .Fixed { pt: 46.0 }, gap: 2.0, align: .Center, style: st, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            v.col("what", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                say(mut v, "name", short_text(s.name, 22), 12.5, ui.FACE_MEDIUM, BONE)
+                say(mut v, "time", if s.seconds > 0.0 { clock(s.seconds) } else { "Does not play" }, 11.5, ui.FACE_REGULAR, MUTED)
+            }
+            if s.seconds > 0.0 { icon(mut v, "add", "plus", "Add ${s.name} to the end of the timeline", false, .UseSpare { id: s.id.clone() }) }
+            icon(mut v, "trash", "trash", "Move ${s.name} to the Trash", false, .AskSpare { id: s.id.clone() })
+        }
     }
 }
 

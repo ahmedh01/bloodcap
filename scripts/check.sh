@@ -17,7 +17,8 @@ pids=""
 for t in 0.3 2.2 4.6 7.4; do ./build/bloodcap still Pause-Test $t "$T/still-$t.png" & pids="$pids $!"; done
 # A recording killed part way must come back in the app, and must not stop the next one.
 (
-  export BLOODCAP_HOME="$T/for-ui"
+  export BLOODCAP_HOME="$T/for-ui" BLOODCAP_TRASH="$T/trash"
+  mkdir -p "$T/trash"; cp -R "$T/for-ui/Pause-Test" "$T/for-ui/Spare-Project"
   ./build/bloodcap crash-check Pause-Test & crash=$!
   sleep 8; kill -9 $crash; wait $crash 2>/dev/null || true
   exec ./build/bloodcap ui-check "$T/ui"
@@ -29,6 +30,8 @@ K="$T/for-ui/Pause-Test"
 python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["takes"]; assert t[2]["id"]=="take-3" and t[2]["duration"]>=4.5 and t[2]["zooms"], t' "$K/project.json" || { echo "FAIL a crashed recording is recovered"; exit 1; }
 echo "ok   a silent microphone is noticed, and a working one is not"
 echo "ok   a crashed recording is recovered with its clicks"
-near "$(dur "$K/takes/take-4/screen.mov")" 2.5 1.3 "the next one records"
+[ -f "$(echo "$T"/trash/*-Spare-Project/project.json)" ] && [ ! -e "$T/for-ui/Spare-Project" ] && [ ! -e "$K/takes/take-4" ] || { echo "FAIL a recording and a project go to the Trash"; exit 1; }
+echo "ok   a recording and a project go to the Trash"
+near "$(dur "$T"/trash/*-take-4/screen.mov)" 2.5 1.3 "the next one records"
 near "$(dur "$T/out.mp4")" 8.5 0.35 "both clips export as one movie"
 echo "files in $T"

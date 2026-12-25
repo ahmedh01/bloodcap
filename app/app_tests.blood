@@ -169,3 +169,28 @@ test "the level jumps up and falls gently" {
     assert a.loud_ns == 9
     assert std.f64.abs(loudness(0.1) - 0.6667) < 0.001
 }
+
+test "a recording with no clips left is offered, and one in use is not" {
+    let a = an_app()?
+    assert a.spares().len() == 0
+    a.on(.Pick { clip: a.p.clips[1].id })
+    a.on(.Delete)
+    a.strays = [Spare { id: "take-9", name: "Kept recording", seconds: 3.0 }]
+    let s = a.spares()
+    assert s.len() == 2 && s[0].id == "b" && s[1].id == "take-9"
+}
+
+test "undo cannot bring back a recording that went to the Trash" {
+    let a = an_app()?
+    let gap = a.p.clips[1].id
+    a.on(.Look { edit: .Padding { v: 0.1 } })
+    a.on(.Pick { clip: gap })
+    a.on(.Delete)
+    assert a.undo.len() == 2
+    a.p.drop_take("b")?
+    a.forget_history("b")
+    // Deleting the clip is no longer a step of its own, so one press undoes the padding.
+    assert a.undo.len() == 1
+    a.on(.Undo)
+    assert close(a.p.style.padding, 0.07) && a.p.takes.len() == 1 && a.p.clips.len() == 1
+}

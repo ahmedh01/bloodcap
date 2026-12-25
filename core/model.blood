@@ -157,6 +157,29 @@ pub fn Project.add_take(mut p: Project, move take: Take, at: Option<f64>) -> u64
     p.place(id, 0.0, end, at)?
 }
 
+/// Whether anything on the timeline is cut from this take.
+pub fn Project.uses(p: Project, take: str) -> bool {
+    for c in p.clips { if c.take == take { return true } }
+    false
+}
+
+/// Takes a recording out of the project. Refused while the timeline uses it.
+pub fn Project.drop_take(mut p: Project, id: str) fails { EditError } {
+    let _ = need_take(p, id)?
+    if p.uses(id) { fail EditError { message: "That recording is on the timeline. Delete its clips first." } }
+    p.forget_take(id)
+}
+
+/// Takes a recording and every clip cut from it out, for history that must not bring it back.
+pub fn Project.forget_take(mut p: Project, id: str) {
+    let takes: Vec<Take> = []
+    let clips: Vec<Clip> = []
+    for t in p.takes { if t.id != id { takes.push(t.clone()) } }
+    for c in p.clips { if c.take != id { clips.push(c.clone()) } }
+    p.takes = move takes
+    p.clips = move clips
+}
+
 /// Places a stretch of an existing take on the timeline.
 pub fn Project.place(mut p: Project, take: str, start: f64, end: f64, at: Option<f64>) -> u64 fails { EditError } {
     need_finite(start, "start")?

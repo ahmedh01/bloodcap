@@ -22,7 +22,7 @@ priv fn pick_row(mut v: ui.View<Msg>, ix: u64, symbol: str, name: str, note: str
     }
 }
 
-priv fn short_text(s: str, most: u64) -> str {
+pub fn short_text(s: str, most: u64) -> str {
     if s.len() <= most { return s.clone() }
     let end = most
     while end > 0 && (s.byte(end) & 0xC0u8) == 0x80u8 { end -= 1 } // not inside a character
@@ -127,6 +127,26 @@ pub fn draw_leftover_sheet(a: App, mut v: ui.View<Msg>) {
             v.row("b", ui.Box { gap: 10.0 }) { mut v =>
                 press(mut v, "drop", "trash", if l.sure { "Press again to delete" } else { "Delete it" }, true, .Fill, 34.0, if l.sure { .On } else { .Quiet }, .DropLeftover)
                 press(mut v, "later", "", "Not now", true, .Fixed { pt: 100.0 }, 34.0, .Quiet, .Sheet { sheet: .Closed })
+            }
+        }
+    }
+}
+
+/// Asks before something goes to the Trash.
+pub fn draw_doom_sheet(a: App, mut v: ui.View<Msg>) {
+    let .Some(x) = a.doom else { return }
+    let shade = shade_box(mut v)
+    v.col("sheet", shade) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Sheet { sheet: .Closed })
+        let card = card_box(mut v, 440.0)
+        v.col("card", card) { mut v =>
+            say(mut v, "title", "Move to the Trash?", 18.0, ui.FACE_BOLD, BONE)
+            say(mut v, "name", short_text(x.name, 48), 13.0, ui.FACE_MEDIUM, BONE)
+            say(mut v, "note", x.note, 13.0, ui.FACE_REGULAR, MUTED)
+            say(mut v, "back", if x.folder.len() > 0 { "You can put it back from the Trash." } else { "You can put it back from the Trash. Undo will not bring it back." }, 12.5, ui.FACE_REGULAR, MUTED)
+            v.row("b", ui.Box { gap: 10.0 }) { mut v =>
+                press(mut v, "go", "trash", "Move to the Trash", true, .Fill, 38.0, .Primary, .Trash)
+                press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
             }
         }
     }

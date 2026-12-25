@@ -9,7 +9,7 @@ pub enum Part { Body, Left, Right }
 pub enum Panel { Look, Clip, Words }
 
 @derive(Copy, Eq)
-pub enum Sheet { Closed, Record, Export, Leftover }
+pub enum Sheet { Closed, Record, Export, Leftover, Doom }
 
 pub enum StyleEdit {
     Aspect { name: str }
@@ -88,6 +88,12 @@ pub enum Msg {
     GrabPanel
     KeepLeftover
     DropLeftover
+    /// Put a recording that is not on the timeline at its end.
+    UseSpare { id: str }
+    /// Ask before anything goes to the Trash, then do it.
+    AskSpare { id: str }
+    AskProject { folder: str, name: str }
+    Trash
     Export
     CancelExport
     Reveal
@@ -100,6 +106,14 @@ pub struct Card { pub folder: str, pub name: str, pub seconds: f64, pub clips: u
 
 /// A recording that never reached the timeline because the app closed while it ran.
 pub struct Leftover { pub id: str, pub seconds: f64, pub sure: bool = false }
+
+/// A recording the timeline does not use. One the project has no record of was dropped by undo or a
+/// crash. No seconds means it does not play.
+@derive(Eq)
+pub struct Spare { pub id: str, pub name: str, pub seconds: f64 }
+
+/// What the user is being asked about: a take of the open project, or else a whole project.
+pub struct Doom { pub take: str = "", pub folder: str = "", pub name: str, pub note: str = "" }
 
 pub struct Recording {
     pub id: str
@@ -178,6 +192,9 @@ pub struct App {
     pub at_playhead: bool = false
     pub rec: Option<Recording> = .None
     pub leftover: Option<Leftover> = .None
+    /// Recordings on disk that the project does not know.
+    pub strays: Vec<Spare> = []
+    pub doom: Option<Doom> = .None
     pub short: u64 = 1080
     pub exporting: Option<f64> = .None
     pub exported: str = ""
@@ -224,6 +241,35 @@ pub fn App.remember(mut a: App, move before: Project, key: str) {
     a.last_edit_ns = a.now_ns
     a.unsaved = true
     a.stale = true
+}
+
+/// Every recording that is not on the timeline.
+pub fn App.spares(a: App) -> Vec<Spare> {
+    let out: Vec<Spare> = []
+    for t in a.p.takes { if !a.p.uses(t.id) { out.push(Spare { id: t.id.clone(), name: t.name.clone(), seconds: t.duration }) } }
+    for s in a.strays { if a.p.take_index(s.id) is .None { out.push(s.clone()) } }
+    out
+}
+
+priv fn same_edit(a: Project, b: Project) -> bool { a.takes == b.takes && a.clips == b.clips && a.style == b.style && a.name == b.name }
+
+priv fn without(was: Vec<Project>, now: Project, id: str) -> Vec<Project> {
+    let out: Vec<Project> = []
+    for q in was {
+        let p = q.clone()
+        p.forget_take(id)
+        let repeat = if out.len() > 0 { same_edit(out[out.len() - 1], p) } else { false }
+        if !repeat { out.push(move p) }
+    }
+    if out.len() > 0 && same_edit(out[out.len() - 1], now) { let _ = out.pop() ?? Project { name: "" } }
+    out
+}
+
+/// Undo and redo must not bring back a recording whose files are gone.
+pub fn App.forget_history(mut a: App, id: str) {
+    a.undo = without(a.undo, a.p, id)
+    a.redo = without(a.redo, a.p, id)
+    a.last_key = ""
 }
 
 /// Runs one edit and remembers it for undo.
