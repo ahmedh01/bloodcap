@@ -43,7 +43,7 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "export_status", about: "Check on an export that was still running.", props: "", reads: true }
         Tool { name: "show_in_app", about: "Open a project in the BloodCap window so the user can see it.", props: P.clone(), needed: "[\"project\"]" }
         Tool { name: "list_screens", about: "List displays and windows that can be recorded. Needs the app open and the user's setting that lets agents record.", props: "", reads: true }
-        Tool { name: "record_start", about: "Record the user's screen as a new clip in a project, after a 3 second countdown the user can cancel. Only when the user asked for a recording. Needs the app open and the user's setting.", props: "$P${num("display", "Display id. Leave both out for the main display")}${num("window", "Window id")}${flag("microphone", "Default: the user's last choice")}${flag("mac_sound", "Default: the user's last choice")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\"]" }
+        Tool { name: "record_start", about: "Record the user's screen as a new clip in a project, after a 3 second countdown the user can cancel. Only when the user asked for a recording. Needs the app open and the user's setting.", props: "$P${num("display", "Display id. Leave both out for the main display")}${num("window", "Window id")}${num("x", "With y, width and height: record only this part of the display, in points from its top left, the units list_screens uses")}${num("y", "Points")}${num("width", "Points")}${num("height", "Points")}${flag("microphone", "Default: the user's last choice")}${flag("mac_sound", "Default: the user's last choice")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\"]" }
         Tool { name: "record_pause", about: "Pause the recording. Nothing is captured until record_resume.", props: "" }
         Tool { name: "record_resume", about: "Go on with a paused recording, in the same clip.", props: "" }
         Tool { name: "record_stop", about: "Stop and add the clip to the timeline.", props: "" }
@@ -356,6 +356,11 @@ pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.
         let ask = Ask { verb: "record", dir: dir.clone(), mic: opt_flag(a, "microphone")?, system: opt_flag(a, "mac_sound")?, at: opt_num(a, "at")? ?? -1.0 }
         if opt_num(a, "display")? is .Some(_) { ask.display = need_id(a, "display")? }
         if opt_num(a, "window")? is .Some(_) { ask.window = need_id(a, "window")? }
+        if opt_num(a, "x")? is .Some(_) || opt_num(a, "y")? is .Some(_) || opt_num(a, "width")? is .Some(_) || opt_num(a, "height")? is .Some(_) {
+            if ask.window != 0 || ask.display == 0 { fail EditError { message: "To record part of the screen, give display and not window." } }
+            ask.area = Area { display: ask.display, x: need_num(a, "x")?, y: need_num(a, "y")?, w: need_num(a, "width")?, h: need_num(a, "height")? }
+            if !(ask.area.x >= 0.0 && ask.area.y >= 0.0 && ask.area.w >= 16.0 && ask.area.h >= 16.0) { fail EditError { message: "The area must start on the display and be at least 16 points each way." } }
+        }
         return said(app_says(ask)?.text)
     }
     fail EditError { message: "There is no tool \"$name\"." }

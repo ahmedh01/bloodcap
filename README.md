@@ -22,6 +22,8 @@ Projects live in `~/Movies/BloodCap`.
 | Do | How |
 | --- | --- |
 | Record another clip | Record a clip, or Cmd-R. Choose the end or the playhead |
+| Record part of the screen | Pick "Part of the screen", then drag a box. Lock it to 16:9, 9:16 or 1:1, or start from the last one. Return records, Escape goes back |
+| Get back a recording after a crash | Open the project; it offers what was saved. Up to the last 5 seconds can be missing |
 | Pause and resume | The small panel at the right edge while recording. Drag it anywhere; it stays there next time |
 | Pause or stop from any app | Control-Option-Command-P pauses and resumes, Control-Option-Command-S stops. Only while recording |
 | Reorder, trim | Drag a clip, or its edges |
@@ -41,7 +43,7 @@ Any MCP client that runs a command works the same way. Then ask things like "cut
 click and export it for reels". Agents use the same edits as the window; open projects update live and Cmd-Z
 undoes an agent's edit. Agents can record only while the app is open and "Let AI agents start and stop
 recordings" is on in the record sheet. It is off to begin with, and every recording starts with a countdown
-you can cancel.
+you can cancel. They can record part of a display by giving its position and size.
 
 ## Code
 

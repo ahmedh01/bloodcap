@@ -34,7 +34,7 @@ pub fn App.list(mut a: App) needs { std.sys.Fs, std.sys.Env } {
     a.cards = move cards
 }
 
-pub fn App.open(mut a: App, dir: str) needs { std.sys.Fs } {
+pub fn App.open(mut a: App, dir: str) needs { Engine, std.sys.Fs } {
     let got = try { Result<Project, str>.Ok(load(dir)?) } catch { e => Result<Project, str>.Err(e.message.clone()) }
     match move got {
         .Ok(p) => {
@@ -51,9 +51,38 @@ pub fn App.open(mut a: App, dir: str) needs { std.sys.Fs } {
             a.stale = true
             a.exported = ""
             a.settle()
+            a.offer_leftover()
         }
         .Err(why) => a.tell(why)
     }
+}
+
+/// Asks about a recording that never reached the timeline, if there is one.
+priv fn App.offer_leftover(mut a: App) needs { Engine, std.sys.Fs } {
+    a.leftover = .None
+    if a.sheet is .Leftover { a.sheet = .Closed }
+    if find_leftover(a.dir, a.p) is .Some((id, seconds)) {
+        a.leftover = .Some(Leftover { id: id.clone(), seconds })
+        a.sheet = .Leftover
+    }
+}
+
+/// Puts a finished recording on the timeline.
+priv fn App.file_take(mut a: App, mut d: Desk, id: str, at: Option<f64>) needs { Engine, std.sys.Fs } fails { EditError } {
+    let take = finished_take(a.dir, id, "Clip ${a.p.takes.len() + 1}")?
+    let pointer = load_pointer(a.dir, take)
+    let before = a.p.clone()
+    let clip = a.p.add_take(move take, at)?
+    let _ = a.p.auto_zoom(id, pointer, 1.8)?
+    a.remember(move before, "")
+    d.pointers = []
+    a.clip = clip
+    a.zoom = 0
+    a.playhead = a.p.clip_start(a.p.clip_index(clip) ?? 0)
+    a.settle()
+    a.save()
+    // If somebody else's save won, the take is only in our undo: offer it again next time.
+    if !a.unsaved && a.p.take_index(id) is .Some(_) { mark_filed(a.dir, id) }
 }
 
 /// Writes pending edits. If somebody else saved first, theirs wins and ours stays one undo away.
@@ -104,6 +133,10 @@ priv fn panel_spot() -> ui.app.Point needs { Engine } {
     ui.app.Point { x: Engine.panel_x(w, h).to_f32(), y: Engine.panel_y(w, h).to_f32() }
 }
 
+priv fn App.keep_settings(a: App) needs { std.sys.Fs, std.sys.Env } {
+    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, system: a.cfg.system, camera: a.cfg.camera.clone(), area: a.area })
+}
+
 priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Engine, std.sys.Host } fails { EditError } {
     if a.rec is .Some(_) { fail EditError { message: "Already recording." } }
     if !a.cfg.synthetic && Engine.perm(0u32) != 1u32 { a.screen_ok = false; fail EditError { message: "Screen Recording permission is off for $PRODUCT." } }
@@ -115,12 +148,13 @@ priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Eng
     Engine.preview_pause()
     a.playing = false
     a.sheet = .Closed
-    let id = new_take_id(a.p)
+    let id = new_take_id(a.dir, a.p)
     a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, spot: panel_spot(), keys: Engine.keys_on() == 1u32 })
+    if a.use_area { show_outline(a.area) }
     // Ask for the microphone and camera during the countdown, not over the recording.
     if a.cfg.mic && Engine.perm(1u32) == 0u32 { Engine.perm_request(1u32) }
     if a.cfg.camera.len() > 0 && Engine.perm(2u32) == 0u32 { Engine.perm_request(2u32) }
-    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, system: a.cfg.system, camera: a.cfg.camera.clone() })
+    a.keep_settings()
 }
 
 /// Moves a recording along: countdown, start, clock, and filing it on the timeline when done.
@@ -135,7 +169,8 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
             r.warm = true
         }
         if a.now_ns >= r.begin_ns {
-            let cfg = RecConfig { dir: "${r.dir}/takes/${r.id}", ..a.cfg.clone() }
+            mark_unfiled(r.dir, r.id)
+            let cfg = RecConfig { dir: "${r.dir}/takes/${r.id}", display: if a.use_area { a.area.display } else { a.cfg.display }, window: if a.use_area { 0 } else { a.cfg.window }, area: if a.use_area { a.area } else { Area {} }, ..a.cfg.clone() }
             if Engine.rec_start(std.json.encode<RecConfig>(cfg)) != 0 { Engine.rec_cool(); a.tell("The recorder is busy."); return }
             r.begun = true
         }
@@ -145,7 +180,7 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     let s = rec_status()
     r.seconds = s.seconds
     r.paused = s.state == "paused"
-    if s.state == "failed" { a.tell(s.error); return }
+    if s.state == "failed" { a.tell(s.error); a.offer_leftover(); return }
     if s.state != "done" { a.rec = .Some(move r); return }
     if r.drop {
         // Only this take's folder, which nothing on the timeline has used yet.
@@ -154,18 +189,7 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
         return
     }
     let bad: Option<str> = try {
-        let take = finished_take(r.dir, r.id, "Clip ${a.p.takes.len() + 1}")?
-        let pointer = load_pointer(r.dir, take)
-        let before = a.p.clone()
-        let clip = a.p.add_take(move take, r.at)?
-        let _ = a.p.auto_zoom(r.id, pointer, 1.8)?
-        a.remember(move before, "")
-        d.pointers = []
-        a.clip = clip
-        a.zoom = 0
-        a.playhead = a.p.clip_start(a.p.clip_index(clip) ?? 0)
-        a.settle()
-        a.save()
+        a.file_take(mut d, r.id, r.at)?
         .None
     } catch { e => .Some("${e.message} The recording is kept in ${r.dir}/takes/${r.id}.") }
     note_error(mut a, bad)
@@ -270,9 +294,14 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         .AskScreen => Engine.perm_request(0u32)
         .AgentsRecord => {
             a.agents_record = !a.agents_record
-            save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, system: a.cfg.system, camera: a.cfg.camera.clone() })
+            a.keep_settings()
         }
-        .Record => a.begin_recording(false, 3)?
+        .Record => {
+            if !a.use_area { return a.begin_recording(false, 3)? }
+            // The sheet stays open behind it, so cancelling comes back to it.
+            a.picking = true
+            Engine.area_open(a.area.display.to_u32(), a.area.x, a.area.y, a.area.w, a.area.h)
+        }
         .PauseRecord => if a.rec is .Some(r) { if r.paused { Engine.rec_resume() } else { Engine.rec_pause() } }
         .GrabPanel => {
             Engine.panel_grab()
@@ -283,6 +312,19 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         .DropRecord => if a.rec is .Some(r) {
             let (begun, sure) = (r.begun, r.sure)
             if begun && !sure { a.mark(false, false, true) } else { a.mark(true, true, true); if begun { Engine.rec_stop() } }
+        }
+        .KeepLeftover => if a.leftover is .Some(l) {
+            let id = l.id.clone()
+            a.file_take(mut d, id, .None)?
+            a.offer_leftover()
+        }
+        .DropLeftover => if a.leftover is .Some(l) {
+            let (id, seconds, sure) = (l.id.clone(), l.seconds, l.sure)
+            if !sure { a.leftover = .Some(Leftover { id, seconds, sure: true }); return }
+            // Only this take's folder, which is not in the project.
+            let _: Option<()> = try std.sys.Fs.remove_tree("${a.dir}/takes/$id")
+            a.tell("Recording deleted.")
+            a.offer_leftover()
         }
         .Import => a.import(mut d)?
         .AutoZoom => {
@@ -316,6 +358,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
 
 priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std.sys.Host } {
     try {
+        if a.picking && q.verb != "status" { fail EditError { message: "The user is choosing an area to record." } }
         if q.dir.len() > 0 && q.dir != a.dir {
             if a.rec is .Some(_) { fail EditError { message: "The app is busy recording." } }
             a.save()
@@ -345,6 +388,8 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
         if q.verb == "record" {
             a.cfg.display = q.display
             a.cfg.window = q.window
+            a.use_area = q.area.w > 0.0
+            if a.use_area { a.area = q.area }
             if q.mic is .Some(on) { a.cfg.mic = on }
             if q.system is .Some(on) { a.cfg.system = on }
             a.at_playhead = q.at >= 0.0
@@ -378,7 +423,17 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
     }
     if a.rec is .Some(_) {
         a.tend_recording(mut d)
-        if a.rec is .None { Engine.keys_off() }
+        if a.rec is .None { Engine.keys_off(); show_outline(Area {}) }
+    }
+    if a.picking {
+        if area_choice() is .Some(got) {
+            a.picking = false
+            if got.w > 0.0 {
+                a.area = got
+                let bad: Option<str> = try { a.begin_recording(false, 3)?; .None } catch { e => .Some(e.message.clone()) }
+                note_error(mut a, bad)
+            }
+        }
     }
     a.tend_hearing(mut d)
     if a.exporting is .Some(_) {
@@ -418,7 +473,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
     let recording = a.rec is .Some(_)
     let title = if a.dir.len() == 0 { PRODUCT } else { "${a.p.name} - $PRODUCT" }
     sh.window_with(.Main, title, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: 980.0, h: 640.0 }), toolbar: .Unified {}, visible: !recording }
+        kind: .Standard { initial_size: ui.app.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.app.Size { w: 980.0, h: 640.0 }), toolbar: .Unified {}, visible: !recording && !a.picking }
         capacity: 8192
     })
     if a.rec is .Some(rec) {
@@ -427,7 +482,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
             screen_share_private: true
         })
     }
-    sh.every("turn", std.time.millis(if hot { 8 } else if recording { 80 } else { 200 }), .Tick)
+    sh.every("turn", std.time.millis(if hot { 8 } else if recording || a.picking { 80 } else { 200 }), .Tick)
 }
 
 pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
@@ -440,6 +495,7 @@ priv fn App.start(mut a: App) needs { std.sys.Host } {
     a.cfg.mic = s.mic
     a.cfg.system = s.system
     a.cfg.camera = s.camera.clone()
+    a.area = s.area
     a.list()
 }
 
@@ -501,6 +557,17 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         if a.now_ns - begun > 40 * SECOND { std.sys.Stdio.eprintln("ui-check: stuck at step $step"); return 1 }
         if a.now_ns - since < SECOND * 6 / 5 { continue }
         since = a.now_ns
+        if step == 1 && a.leftover is .Some(l) {
+            std.sys.Stdio.eprintln("ui-check: recovering ${l.id}, ${clock(l.seconds)}")
+            let _ = r.with_window(.Main) { mut w =>
+                let size = w.pixel_size()
+                let px = std.bytes.Bytes.zeroed(size.byte_len())
+                let _ = w.read_pixels(mut px.slice_mut(0, size.byte_len()))
+                let _ = Engine.png(px.view_of(), size.w, size.h, "$out/leftover.png")
+            }
+            a.on(.KeepLeftover)
+            continue
+        }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
             0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => "record", 6 => "export", 8 => "hud", 10 => "paused", 13 => "added", 14 => "tall", 15 => "words", _ => ""

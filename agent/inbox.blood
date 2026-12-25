@@ -10,6 +10,8 @@ pub struct Settings {
     pub mic: bool = true
     pub system: bool = false
     pub camera: str = ""
+    /// The part of the screen recorded last, offered again next time.
+    pub area: Area = Area {}
 }
 
 @derive(std.Json)
@@ -20,6 +22,7 @@ pub struct Ask {
     pub dir: str = ""
     pub display: u64 = 0
     pub window: u64 = 0
+    pub area: Area = Area {}
     pub mic: Option<bool> = .None
     pub system: Option<bool> = .None
     /// Timeline second to insert at; below zero appends.

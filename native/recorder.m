@@ -95,6 +95,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   if (![_writer startWriting]) { [self failWith:_writer.error.localizedDescription]; return NO; }
   [_writer startSessionAtSourceTime:kCMTimeZero];
   _pointerFile = fopen([dir stringByAppendingPathComponent:@"pointer.bin"].fileSystemRepresentation, "wb");
+  if (_pointerFile) setvbuf(_pointerFile, NULL, _IOFBF, 1024); // about half a second, all a crash can lose
   return YES;
 }
 
@@ -188,6 +189,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
       if (!c) { [self failWith:e.localizedDescription]; return; }
       uint32_t win = [self->_cfg[@"window"] unsignedIntValue], disp = [self->_cfg[@"display"] unsignedIntValue];
       SCContentFilter *filter = nil;
+      CGRect source = CGRectNull; // the part of the display to record, if not all of it
       if (win) {
         for (SCWindow *w in c.windows) if (w.windowID == win) {
           filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:w];
@@ -196,12 +198,19 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
       } else {
         SCDisplay *pick = nil;
         for (SCDisplay *d in c.displays) if (d.displayID == disp) pick = d;
-        if (!pick) pick = c.displays.firstObject;
+        NSDictionary *part = self->_cfg[@"area"];
+        BOOL cut = [part[@"w"] doubleValue] > 0;
+        if (!pick && !cut) pick = c.displays.firstObject;
         if (pick) {
           NSMutableArray *mine = [NSMutableArray new]; // never film our own controls
           for (SCRunningApplication *a in c.applications) if (a.processID == getpid()) [mine addObject:a];
           filter = [[SCContentFilter alloc] initWithDisplay:pick excludingApplications:mine exceptingWindows:@[]];
           self->_area = pick.frame;
+          if (cut) {
+            source = CGRectIntersection(CGRectMake([part[@"x"] doubleValue], [part[@"y"] doubleValue], [part[@"w"] doubleValue], [part[@"h"] doubleValue]), (CGRect){CGPointZero, pick.frame.size});
+            if (CGRectIsNull(source) || source.size.width < 16 || source.size.height < 16) { [self failWith:@"That area is not on the screen."]; return; }
+            self->_area = CGRectOffset(source, pick.frame.origin.x, pick.frame.origin.y);
+          }
         }
       }
       if (!filter) { [self failWith:@"That screen or window is no longer available."]; return; }
@@ -211,6 +220,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
       if (![self openWriters]) return;
       SCStreamConfiguration *sc = [SCStreamConfiguration new];
       sc.width = self->_w; sc.height = self->_h;
+      if (!CGRectIsNull(source)) sc.sourceRect = source;
       sc.minimumFrameInterval = CMTimeMake(1, 60);
       sc.pixelFormat = kCVPixelFormatType_32BGRA;
       sc.colorSpaceName = kCGColorSpaceSRGB;
@@ -267,6 +277,7 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
       AVVideoCodecKey: AVVideoCodecTypeHEVC, AVVideoWidthKey: @(CVPixelBufferGetWidth(px)), AVVideoHeightKey: @(CVPixelBufferGetHeight(px))}];
     _cam.expectsMediaDataInRealTime = YES;
     [w addInput:_cam];
+    w.movieFragmentInterval = CMTimeMake(5, 1);
     if (![w startWriting]) { _camSession = nil; return; }
     [w startSessionAtSourceTime:kCMTimeZero];
     _camWriter = w;
@@ -296,6 +307,7 @@ static BOOL OverOwnWindow(CGPoint p) {
   NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
   for (NSDictionary *w in all) {
     CGRect r;
+    if ([w[(id)kCGWindowNumber] longValue] == BSOutlineWindow) continue; // clicks go through it
     if ([w[(id)kCGWindowOwnerPID] intValue] == getpid() &&
         CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r) && CGRectContainsPoint(r, p)) return YES;
   }

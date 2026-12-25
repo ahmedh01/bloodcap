@@ -15,8 +15,18 @@ cp -R "$BLOODCAP_HOME" "$T/for-ui"; cp -R "$BLOODCAP_HOME" "$T/for-agent"; mkdir
 pids=""
 ./build/bloodcap export Pause-Test "$T/out.mp4" & pids="$pids $!"
 for t in 0.3 2.2 4.6 7.4; do ./build/bloodcap still Pause-Test $t "$T/still-$t.png" & pids="$pids $!"; done
-BLOODCAP_HOME="$T/for-ui" ./build/bloodcap ui-check "$T/ui" & pids="$pids $!"
+# A recording killed part way must come back in the app, and must not stop the next one.
+(
+  export BLOODCAP_HOME="$T/for-ui"
+  ./build/bloodcap crash-check Pause-Test & crash=$!
+  sleep 8; kill -9 $crash; wait $crash 2>/dev/null || true
+  exec ./build/bloodcap ui-check "$T/ui"
+) & pids="$pids $!"
 python3 scripts/mcp_check.py build/bloodcap "$T/for-agent" & pids="$pids $!"
 for p in $pids; do wait "$p" || { echo "FAIL one of the checks above"; exit 1; }; done
+K="$T/for-ui/Pause-Test"
+python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["takes"]; assert t[2]["id"]=="take-3" and t[2]["duration"]>=4.5 and t[2]["zooms"], t' "$K/project.json" || { echo "FAIL a crashed recording is recovered"; exit 1; }
+echo "ok   a crashed recording is recovered with its clicks"
+near "$(dur "$K/takes/take-4/screen.mov")" 2.5 1.3 "the next one records"
 near "$(dur "$T/out.mp4")" 8.5 0.35 "both clips export as one movie"
 echo "files in $T"

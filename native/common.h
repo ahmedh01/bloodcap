@@ -6,6 +6,8 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "engine.h"
 
+extern _Atomic long BSOutlineWindow; // window number of the outline around a recorded area
+
 static inline NSString *BSStr(const uint8_t *p, size_t n) {
   return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
 }

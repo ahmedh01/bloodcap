@@ -14,6 +14,7 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
         if a.dir.len() == 0 { draw_home(a, mut v) } else { draw_editor(a, mut v) }
         if a.sheet is .Record { draw_record_sheet(a, mut v) }
+        if a.sheet is .Leftover { draw_leftover_sheet(a, mut v) }
         if a.sheet is .Export { draw_export_sheet(a, mut v) }
         if a.toast.len() > 0 { draw_toast(a, mut v) }
     }

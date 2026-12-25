@@ -55,11 +55,12 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
             v.scroll("list", ui.Box { h: .Fixed { pt: 150.0 }, gap: 6.0 }) { mut v =>
                 for i in 0..s.displays.len() {
                     let d = s.displays[i]
-                    pick_row(mut v, i, "display", d.name, "${d.w} x ${d.h}", a.cfg.window == 0 && a.cfg.display == d.id, .UseDisplay { id: d.id })
+                    pick_row(mut v, i, "display", d.name, "${d.w} x ${d.h}", !a.use_area && a.cfg.window == 0 && a.cfg.display == d.id, .UseDisplay { id: d.id })
                 }
+                pick_row(mut v, 500, "rectangle.dashed", "Part of the screen", if a.area.w > 0.0 { "Last time ${a.area.size_text()}" } else { "Drag a box around it" }, a.use_area, .UseArea)
                 for i in 0..s.windows.len() {
                     let w = s.windows[i]
-                    pick_row(mut v, 1000 + i, "macwindow", short_text(w.name, 24), short_text(w.title, 44), a.cfg.window == w.id, .UseWindow { id: w.id })
+                    pick_row(mut v, 1000 + i, "macwindow", short_text(w.name, 24), short_text(w.title, 44), !a.use_area && a.cfg.window == w.id, .UseWindow { id: w.id })
                 }
             }
             heading(mut v, "h2", "Camera")
@@ -80,8 +81,28 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
         flip(mut v, "agents", "Let AI agents start and stop recordings", a.agents_record, .AgentsRecord)
         say(mut v, "keys", "In any app: $PAUSE_KEYS pauses and resumes, $STOP_KEYS stops.", 12.0, ui.FACE_REGULAR, MUTED)
         v.row("b", ui.Box { gap: 10.0 }) { mut v =>
-            press(mut v, "go", "record.circle", "Start recording", true, .Fill, 38.0, .Primary, .Record)
+            press(mut v, "go", if a.use_area { "rectangle.dashed" } else { "record.circle" }, if a.use_area { "Choose the area" } else { "Start recording" }, true, .Fill, 38.0, .Primary, .Record)
             press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
+        }
+    }
+}
+
+/// Offers a recording that a crash kept off the timeline.
+pub fn draw_leftover_sheet(a: App, mut v: ui.View<Msg>) {
+    let .Some(l) = a.leftover else { return }
+    let shade = shade_box(mut v)
+    v.col("sheet", shade) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Sheet { sheet: .Closed })
+        let card = card_box(mut v, 440.0)
+        v.col("card", card) { mut v =>
+            say(mut v, "title", "Unfinished recording found", 18.0, ui.FACE_BOLD, BONE)
+            say(mut v, "p1", "$PRODUCT closed before this recording was saved.", 13.0, ui.FACE_REGULAR, BONE)
+            say(mut v, "p2", "${clock(l.seconds)} of it can be recovered.", 13.0, ui.FACE_REGULAR, MUTED)
+            press(mut v, "keep", "plus", "Add it to the timeline", true, .Fill, 38.0, .Primary, .KeepLeftover)
+            v.row("b", ui.Box { gap: 10.0 }) { mut v =>
+                press(mut v, "drop", "trash", if l.sure { "Press again to delete" } else { "Delete it" }, true, .Fill, 34.0, if l.sure { .On } else { .Quiet }, .DropLeftover)
+                press(mut v, "later", "", "Not now", true, .Fixed { pt: 100.0 }, 34.0, .Quiet, .Sheet { sheet: .Closed })
+            }
         }
     }
 }

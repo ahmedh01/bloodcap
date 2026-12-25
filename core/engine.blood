@@ -39,14 +39,24 @@ pub extern service Engine {
     fn keys_on() -> u32 = "bs_keys_on"
     fn keys_off() = "bs_keys_off"
     fn keys_next() -> u32 = "bs_keys_next"
+    fn area_open(display: u32, x: f64, y: f64, w: f64, h: f64) = "bs_area_open"
+    fn area_poll(mut out: [u8]) -> u64 = "bs_area_poll"
+    fn area_outline(display: u32, x: f64, y: f64, w: f64, h: f64) = "bs_area_outline"
     fn pump(seconds: f64) = "bs_pump"
 }
+
+/// Part of a display, in points from its top left. No width means none.
+@derive(std.Json, Copy, Eq)
+pub struct Area { pub display: u64 = 0, pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+pub fn Area.size_text(a: Area) -> str { "${a.w.to_u64()} x ${a.h.to_u64()}" }
 
 @derive(std.Json)
 pub struct RecConfig {
     pub dir: str
     pub display: u64 = 0
     pub window: u64 = 0
+    pub area: Area = Area {}
     pub mic: bool = true
     pub system: bool = false
     pub camera: str = ""
@@ -98,6 +108,16 @@ pub fn probe(path: str) -> Media needs { Engine } fails { EditError } {
     std.json.decode<Media>(to_text(mut b, n)) ?? fail EditError { message: "That file has no video: $path" }
 }
 
+/// `.None` while the user is still choosing. A cancelled choice has no width.
+pub fn area_choice() -> Option<Area> needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.area_poll(mut b.slice_mut(0, 4096))
+    if n == 0 { return .None }
+    .Some(std.json.decode<Area>(to_text(mut b, n)) ?? Area {})
+}
+
+pub fn show_outline(a: Area) needs { Engine } { Engine.area_outline(a.display.to_u32(), a.x, a.y, a.w, a.h) }
+
 pub fn export_error() -> str needs { Engine } {
     let b = std.bytes.Bytes.zeroed(4096)
     let n = Engine.export_error(mut b.slice_mut(0, 4096))
@@ -129,19 +149,46 @@ pub fn transcribe_poll() -> Option<Heard> needs { Engine } {
     .Some(std.json.decode<Heard>(to_text(mut b, n)) ?? Heard { error: "The transcript could not be read." })
 }
 
-/// An id nobody has used in this project yet.
-pub fn new_take_id(p: Project) -> str {
+/// An id nobody has used in this project yet. A folder can outlive its take, after a crash or an
+/// undo, and the recorder will not write over a file that is already there.
+pub fn new_take_id(dir: str, p: Project) -> str needs { std.sys.Fs } {
     let n = p.takes.len() + 1
-    while p.take_index("take-$n") is .Some(_) { n += 1 }
+    while p.take_index("take-$n") is .Some(_) || (std.sys.Fs.exists("$dir/takes/take-$n") ?? false) { n += 1 }
     "take-$n"
+}
+
+/// Marks a take folder while it is being recorded into. One still there later means the recording
+/// never reached the timeline.
+priv const UNFILED: str = "unfiled"
+
+pub fn mark_unfiled(dir: str, id: str) needs { std.sys.Fs } {
+    let _: Option<()> = try std.sys.Fs.make_dir_all("$dir/takes/$id")
+    let _: Option<()> = try std.sys.Fs.write_atomic(media_path(dir, id, UNFILED), std.bytes.of_str(""))
+}
+
+pub fn mark_filed(dir: str, id: str) needs { std.sys.Fs } {
+    let _: Option<()> = try std.sys.Fs.remove(media_path(dir, id, UNFILED))
+}
+
+/// A recording a crash kept off the timeline, and how many seconds of it can be played.
+pub fn find_leftover(dir: str, p: Project) -> Option<(str, f64)> needs { Engine, std.sys.Fs } {
+    for e in std.sys.Fs.list("$dir/takes") ?? [] {
+        if !(std.sys.Fs.exists(media_path(dir, e.name, UNFILED)) ?? false) { continue }
+        if p.take_index(e.name) is .None {
+            let m: Option<Media> = try probe(media_path(dir, e.name, "screen.mov"))
+            if m is .Some(x) { if x.duration >= MIN_CLIP { return .Some((e.name.clone(), x.duration)) } }
+        }
+        mark_filed(dir, e.name) // already on the timeline, or nothing in it plays
+    }
+    .None
 }
 
 /// Describes a finished recording from the files the recorder left in its folder.
 pub fn finished_take(dir: str, id: str, name: str) -> Take needs { Engine, std.sys.Fs } fails { EditError } {
     let m = probe(media_path(dir, id, "screen.mov"))?
-    let has_camera = std.sys.Fs.exists(media_path(dir, id, "camera.mov")) ?? false
+    let camera: Option<Media> = if std.sys.Fs.exists(media_path(dir, id, "camera.mov")) ?? false { try probe(media_path(dir, id, "camera.mov")) } else { .None }
     Take {
-        id: id.clone(), name: name.clone(), video: "screen.mov", camera: if has_camera { "camera.mov" } else { "" }
+        id: id.clone(), name: name.clone(), video: "screen.mov", camera: if camera is .Some(_) { "camera.mov" } else { "" }
         pointer: "pointer.bin", duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks
     }
 }
@@ -149,7 +196,7 @@ pub fn finished_take(dir: str, id: str, name: str) -> Take needs { Engine, std.s
 /// Copies a movie into the project as a take.
 pub fn import_take(dir: str, p: Project, path: str) -> Take needs { Engine, std.sys.Fs, std.sys.Process } fails { EditError } {
     let m = probe(path)?
-    let id = new_take_id(p)
+    let id = new_take_id(dir, p)
     let folder = "$dir/takes/$id"
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the take folder: ${e.kind}" } }
     let dot = path.len()

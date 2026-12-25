@@ -9,7 +9,7 @@ pub enum Part { Body, Left, Right }
 pub enum Panel { Look, Clip, Words }
 
 @derive(Copy, Eq)
-pub enum Sheet { Closed, Record, Export }
+pub enum Sheet { Closed, Record, Export, Leftover }
 
 pub enum StyleEdit {
     Aspect { name: str }
@@ -60,6 +60,7 @@ pub enum Msg {
     Sheet { sheet: Sheet }
     UseDisplay { id: u64 }
     UseWindow { id: u64 }
+    UseArea
     UseMic
     UseSystem
     UseCamera { id: str }
@@ -78,6 +79,8 @@ pub enum Msg {
     StopRecord
     DropRecord
     GrabPanel
+    KeepLeftover
+    DropLeftover
     Export
     CancelExport
     Reveal
@@ -87,6 +90,9 @@ pub enum Msg {
 pub struct Drag { pub before: Project, pub pps: f64, pub scrub: bool = false }
 
 pub struct Card { pub folder: str, pub name: str, pub seconds: f64, pub clips: u64 }
+
+/// A recording that never reached the timeline because the app closed while it ran.
+pub struct Leftover { pub id: str, pub seconds: f64, pub sure: bool = false }
 
 pub struct Recording {
     pub id: str
@@ -145,8 +151,13 @@ pub struct App {
     pub sources: Option<Sources> = .None
     pub screen_ok: bool = true
     pub cfg: RecConfig = RecConfig { dir: "" }
+    /// Record part of a screen, chosen by dragging. `area` keeps the last one.
+    pub use_area: bool = false
+    pub area: Area = Area {}
+    pub picking: bool = false
     pub at_playhead: bool = false
     pub rec: Option<Recording> = .None
+    pub leftover: Option<Leftover> = .None
     pub short: u64 = 1080
     pub exporting: Option<f64> = .None
     pub exported: str = ""
@@ -415,8 +426,9 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
             if cut > 0.0 { a.tell("Removed ${clock(cut)} of pauses and filler words.") }
         }
         .Rename { text } => { let t = text.clone(); a.edit("rename") { mut p => { p.name = t.clone() } }? }
-        .UseDisplay { id } => { a.cfg.display = id; a.cfg.window = 0 }
-        .UseWindow { id } => { a.cfg.window = id; a.cfg.display = 0 }
+        .UseDisplay { id } => { a.cfg.display = id; a.cfg.window = 0; a.use_area = false }
+        .UseWindow { id } => { a.cfg.window = id; a.cfg.display = 0; a.use_area = false }
+        .UseArea => a.use_area = true
         .UseMic => a.cfg.mic = !a.cfg.mic
         .UseSystem => a.cfg.system = !a.cfg.system
         .UseCamera { id } => a.cfg.camera = id.clone()

@@ -57,4 +57,8 @@ uint32_t bs_panel_drag(void);            // follow the mouse; 0 once it is relea
 uint32_t bs_keys_on(void);   // 1 when both are ours
 void     bs_keys_off(void);
 uint32_t bs_keys_next(void); // the oldest press not yet handed over: 1 pause or resume, 2 stop, 0 none
+// Choosing part of a display by dragging. Points from the display's top left; a zero width means none
+void     bs_area_open(uint32_t display, double x, double y, double w, double h); // starts from this area if it fits
+size_t   bs_area_poll(uint8_t *out, size_t cap); // "" while choosing, else JSON {display, x, y, w, h}; w is 0 if cancelled
+void     bs_area_outline(uint32_t display, double x, double y, double w, double h); // a zero width takes it away
 void     bs_pump(double seconds); // serves the main run loop when no window does
