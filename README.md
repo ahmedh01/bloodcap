@@ -13,7 +13,7 @@ scripts/install.sh && open /Applications/BloodCap.app
 
 To try a build without installing it, run `scripts/bundle.sh`, which makes `build/BloodCap.app`.
 
-Needs Blood 0.0.22 and the Xcode command line tools. macOS asks for Screen Recording the first time you
+Needs Blood 0.0.23 and the Xcode command line tools. macOS asks for Screen Recording the first time you
 record; turn it on, then quit and open BloodCap again. A rebuild signed ad hoc makes macOS ask again. To
 avoid that, set `SIGN_ID` to one of the names from `security find-identity -v -p codesigning`.
 
