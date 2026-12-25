@@ -229,3 +229,15 @@ test "the recording clock shows what will reach the timeline" {
     r.seconds = 25.05
     assert !r.went_back() && close(r.kept(), 17.0)
 }
+
+test "the card runs back to where the recording carries on" {
+    let r = Recording { id: "take-1", dir: "", at: .None, begin_ns: 0, begun: true, paused: true, seconds: 20.0, skips: [Skip { from: 12.0, to: 20.05 }], rewind_ns: 1_000_000_000, rewind_from: 20.0 }
+    assert close(r.showing(1_000_000_000), 20.0) && close(r.clock_at(1_000_000_000), 20.0)
+    let last = 20.0
+    for i in 1..40u64 {
+        let t = r.showing(1_000_000_000 + i * 50_000_000)
+        assert t <= last && t >= 12.0
+        last = t
+    }
+    assert close(last, 12.0) && close(r.clock_at(9_000_000_000), 12.0)
+}

@@ -4,7 +4,7 @@
 #include <stdatomic.h>
 
 static const double RATE = 16000, KEEP = 300; // samples a second, seconds
-static const double SHOT_EVERY = 0.5;
+static const double SHOT_EVERY = 0.25; // often enough to look like movement when run backwards
 static const CGFloat SHOT_W = 616;
 
 @interface BSShot : NSObject { @public double t; NSData *jpeg; } @end
@@ -97,7 +97,9 @@ BOOL BSReplayPicture(CVPixelBufferRef px, double at) {
 }
 
 static CVPixelBufferRef g_out;
-uint64_t bs_replay_picture(double t) {
+static NSData *g_outOf; // the picture g_out was made from
+// `slide`, 0 to 1, moves it right by that much of its width with the same picture following, like film being wound back.
+uint64_t bs_replay_picture(double t, double slide) {
   NSData *jpeg = nil;
   @synchronized(Lock()) {
     if (g_shots.count && g_shots[0]->t <= t + 1) { // older than what is kept: no picture, rather than a wrong one
@@ -106,8 +108,16 @@ uint64_t bs_replay_picture(double t) {
     }
   }
   if (!jpeg) return 0;
+  if (jpeg == g_outOf && g_out && slide <= 0) return (uint64_t)(uintptr_t)g_out;
   @autoreleasepool {
     CIImage *im = [CIImage imageWithData:jpeg];
+    CGRect whole = im.extent;
+    if (slide > 0) {
+      CGFloat pitch = whole.size.width + 16, x = round(slide * pitch); // a dark gap between the pictures
+      CIImage *next = [im imageByApplyingTransform:CGAffineTransformMakeTranslation(x - pitch, 0)];
+      im = [[im imageByApplyingTransform:CGAffineTransformMakeTranslation(x, 0)] imageByCompositingOverImage:next];
+      im = [[im imageByCompositingOverImage:[CIImage imageWithColor:CIColor.blackColor]] imageByCroppingToRect:whole];
+    }
     CVPixelBufferRef px = NULL;
     CVPixelBufferCreate(NULL, (size_t)im.extent.size.width, (size_t)im.extent.size.height, kCVPixelFormatType_32BGRA,
       (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}, (id)kCVPixelBufferMetalCompatibilityKey: @YES}, &px);
@@ -116,10 +126,12 @@ uint64_t bs_replay_picture(double t) {
     [Shrinker() render:im toCVPixelBuffer:px bounds:im.extent colorSpace:cs];
     CGColorSpaceRelease(cs);
     if (g_out) CVPixelBufferRelease(g_out);
-    g_out = px;
+    g_out = px; g_outOf = slide > 0 ? nil : jpeg;
     return (uint64_t)(uintptr_t)px;
   }
 }
+
+uint32_t bs_less_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
 
 static AVAudioPlayer *g_voice; // main thread
 void bs_replay_stop(void) { [g_voice stop]; g_voice = nil; }

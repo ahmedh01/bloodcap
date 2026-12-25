@@ -156,11 +156,45 @@ pub struct Recording {
     pub shape: ui.Size = ui.Size { w: 16.0, h: 9.0 }
     pub picture: u64 = 0
     pub sound: bool = false
+    /// When the card started running backwards and from which recorded second. 0 once it is there.
+    pub rewind_ns: u64 = 0
+    pub rewind_from: f64 = 0.0
     pub playing: bool = false
 }
 
 /// Seconds that will reach the timeline, which is what the clock shows.
 pub fn Recording.kept(r: Recording) -> f64 { kept_seconds(r.skips, r.seconds) }
+
+/// How far the card has run backwards, 0 to 1: quick in the middle, gentle at both ends. Longer for more.
+pub fn Recording.rewound(r: Recording, now_ns: u64) -> f64 {
+    if r.rewind_ns == 0 || !r.went_back() { return 1.0 }
+    if now_ns <= r.rewind_ns { return 0.0 }
+    let takes = std.num.clamp<f64>(0.7 + (r.rewind_from - r.landing()) * 0.06, 0.9, 1.7)
+    let k = std.num.min<f64>((now_ns - r.rewind_ns).to_f64() / 1_000_000_000.0 / takes, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// The recorded second it goes back to.
+pub fn Recording.landing(r: Recording) -> f64 { if r.skips.len() > 0 { r.skips[r.skips.len() - 1].from } else { r.seconds } }
+
+/// The recorded second the card is showing.
+pub fn Recording.showing(r: Recording, now_ns: u64) -> f64 { r.rewind_from + (r.landing() - r.rewind_from) * r.rewound(now_ns) }
+
+/// How far the picture has slid to the right while running back, as a part of its width.
+pub fn Recording.slide(r: Recording, now_ns: u64) -> f64 {
+    let far = r.rewound(now_ns)
+    if far >= 1.0 { return 0.0 }
+    let pictures = std.f64.floor(std.num.clamp<f64>(2.5 + (r.rewind_from - r.landing()) * 0.3, 3.0, 7.0))
+    let x = far * pictures
+    x - std.f64.floor(x)
+}
+
+/// What the clock says: it runs down with the card.
+pub fn Recording.clock_at(r: Recording, now_ns: u64) -> f64 {
+    if r.rewind_ns == 0 { return r.kept() }
+    let from = kept_seconds(r.before, r.rewind_from)
+    from + (r.kept() - from) * r.rewound(now_ns)
+}
 
 /// Seconds this "Redo that" leaves out.
 pub fn Recording.lost(r: Recording) -> f64 { kept_seconds(r.before, r.seconds) - r.kept() }

@@ -31,7 +31,8 @@ size_t   bs_rec_loudness(double end, float *out, size_t cap);
 uint32_t bs_replay_play(double from, double to, uint32_t hush); // 0 when there is nothing to hear; hush plays it silently
 void     bs_replay_stop(void);
 uint32_t bs_replay_playing(void);
-uint64_t bs_replay_picture(double t); // CVPixelBufferRef, valid until the next call; 0 when there is none
+uint64_t bs_replay_picture(double t, double slide); // CVPixelBufferRef, valid until the next call; 0 when there is none
+uint32_t bs_less_motion(void); // the user asked macOS for less movement
 double   bs_beside_x(double w, double h); // where a window next to the recording panel goes
 double   bs_beside_y(double w, double h);
 

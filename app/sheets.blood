@@ -222,7 +222,7 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
                 v.rect("grip", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 4.0 }, style: bar })
                 if r.begun {
                     v.system_symbol("dot", if r.silent { "mic.slash.fill" } else if r.went_back() { "gobackward" } else if r.paused { "pause.circle.fill" } else { "drop.fill" }, 24.0, 19.0, 2u8, .Color { color: ink(if r.paused && !r.went_back() { MUTED } else { BRIGHT }) })
-                    say(mut v, "time", whole_clock(r.kept()), 13.0, ui.FACE_MONO, BONE)
+                    say(mut v, "time", whole_clock(r.clock_at(a.now_ns)), 13.0, ui.FACE_MONO, BONE)
                     let note = if r.stopping { "Saving" } else if r.sure { "Delete?" } else if r.went_back() { "Redo" } else if r.paused { "Paused" } else if r.silent { "No sound" } else if r.by_agent { "Agent" } else { "" }
                     if note.len() > 0 { say(mut v, "note", note, 10.0, ui.FACE_MEDIUM, if r.sure || r.silent { BRIGHT } else { MUTED }) }
                     else if a.cfg.mic { meter(mut v, "level", a.level, 34.0) }
@@ -251,34 +251,86 @@ pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
 }
 
 pub const CARD_W: f32 = 340.0
-pub const CARD_H: f32 = 452.0
+pub const CARD_H: f32 = 502.0
+priv const SHOT_W: f32 = 308.0
+priv const SHOT_H: f32 = 192.0
 
-/// Next to the panel after "Redo that": where the recording carries on, to see and to hear.
+/// Next to the panel after "Redo that": the recording runs backwards to where it carries on, to see and to hear.
 pub fn draw_card(a: App, mut v: ui.View<Msg>) {
     let .Some(r) = a.rec else { return }
     if !r.went_back() { return }
     let from_start = r.kept() < MIN_CLIP
+    let going = r.rewind_ns != 0
     let secs = std.num.max<f64>(r.lost() + 0.5, 1.0).to_u64()
-    let st = v.style(ui.Style { bg: .Some(ink(NIGHT)), radius: 20.0, border_w: 1.0, border: .Some(veil(BRIGHT, 0.45)) })
+    let st = v.style(ui.Style { bg: .Some(ink(NIGHT)), radius: 20.0, border_w: 1.0, border: .Some(veil(BRIGHT, if going { 1.0 } else { 0.45 })) })
     v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st, pad: ui.Insets.all(16.0) }) { mut v =>
-        say(mut v, "title", if from_start { "Back to the start" } else { "Back to ${whole_clock(r.kept())}" }, 20.0, ui.FACE_BOLD, BONE)
+        say(mut v, "title", if going { "Rewinding  ${whole_clock(r.clock_at(a.now_ns))}" } else if from_start { "Back to the start" } else { "Back to ${whole_clock(r.kept())}" }, 20.0, ui.FACE_BOLD, if going { BRIGHT } else { BONE })
         say(mut v, "lost", if secs == 1 { "The last second is left out." } else { "The last $secs seconds are left out." }, 13.0, ui.FACE_REGULAR, MUTED)
-        v.col("shot", ui.Box { w: .Fill, h: .Fixed { pt: 192.0 }, align: .Center, justify: .Center }) { mut v =>
-            if r.picture != 0 {
-                let k = std.num.min<f32>(308.0 / r.shape.w, 192.0 / r.shape.h)
-                let edge = v.style(ui.Style { radius: 6.0, bg: .Some(ink(0x000000u32)) })
-                v.image_styled("picture", ui.Size { w: r.shape.w * k, h: r.shape.h * k }, ui.ImageId.external(ui.ExternalSlot { raw: CARD_SLOT }), edge)
-            } else { say(mut v, "none", "No picture from that far back", 12.5, ui.FACE_REGULAR, MUTED) }
-        }
-        if r.sound { press(mut v, "hear", if r.playing { "speaker.wave.2.fill" } else { "play.fill" }, if r.playing { "Playing what you kept" } else { "Hear it again" }, true, .Fill, 34.0, if r.playing { .On } else { .Quiet }, .HearAgain) }
-        if from_start { say(mut v, "next", "Set up the screen, then start again.", 12.5, ui.FACE_REGULAR, BONE) }
-        else { say(mut v, "next", "Make the screen look like this, then carry on.", 12.5, ui.FACE_REGULAR, BONE) }
+        draw_shot(r, a.now_ns, going, mut v)
+        draw_strip(r, a.now_ns, mut v)
+        if r.sound && !going { press(mut v, "hear", if r.playing { "speaker.wave.2.fill" } else { "play.fill" }, if r.playing { "Playing what you kept" } else { "Hear it again" }, true, .Fill, 34.0, if r.playing { .On } else { .Quiet }, .HearAgain) }
+        if !going { say(mut v, "next", if from_start { "Set up the screen, then start again." } else { "Make the screen look like this, then carry on." }, 12.5, ui.FACE_REGULAR, BONE) }
         v.space()
         v.row("ways", ui.Box { gap: 8.0 }) { mut v =>
             if !from_start { press(mut v, "further", "gobackward", "Go back further", true, .Fill, 34.0, .Quiet, .RedoThat) }
             press(mut v, "keep", "", "Never mind", true, if from_start { .Fill } else { .Fixed { pt: 110.0 } }, 34.0, .Quiet, .KeepThat)
         }
         press(mut v, "go", "record.circle", "Resume and say it again", true, .Fill, 40.0, .Primary, .PauseRecord)
+    }
+}
+
+/// The screen as it was. On the way back it is darker, with arrows running left over it.
+priv fn draw_shot(r: Recording, now_ns: u64, going: bool, mut v: ui.View<Msg>) {
+    v.stack("shot", ui.Box { w: .Fill, h: .Fixed { pt: SHOT_H } }) { mut v =>
+        v.decorative()
+        v.col("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if r.picture != 0 {
+                let k = std.num.min<f32>(SHOT_W / r.shape.w, SHOT_H / r.shape.h)
+                let edge = v.style(ui.Style { radius: 6.0, bg: .Some(ink(0x000000u32)) })
+                v.image_styled("picture", ui.Size { w: r.shape.w * k, h: r.shape.h * k }, ui.ImageId.external(ui.ExternalSlot { raw: CARD_SLOT }), edge)
+            } else { say(mut v, "none", "No picture from that far back", 12.5, ui.FACE_REGULAR, MUTED) }
+        }
+        if !going { return }
+        let ms = (now_ns / 1_000_000) % 1_000_000
+        let tint = v.style(ui.Style { bg: .Some(veil(NIGHT, 0.45)), radius: 6.0 })
+        v.rect("tint", ui.Box { w: .Fill, h: .Fill, style: tint })
+        // A band drifting up the picture, as on a tape.
+        v.col("tape", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("above", .Fill, .Fixed { pt: (SHOT_H - 22.0) * (1.0 - (ms % 420).to_f32() / 420.0) })
+            let band = v.style(ui.Style { bg: .Some(veil(BONE, 0.28)) })
+            v.rect("band", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: band })
+            v.spacer("between", .Fill, .Fixed { pt: 5.0 })
+            let thin = v.style(ui.Style { bg: .Some(veil(BONE, 0.16)) })
+            v.rect("thin", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, style: thin })
+        }
+        v.row("arrows", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+            let lit = 2 - (ms / 90) % 3
+            for i in 0..3u64 { v.system_symbol("arrow $i", "arrowtriangle.left.fill", 46.0, 40.0, 2u8, .Color { color: veil(0xffffffu32, if i == lit { 1.0 } else { 0.45 }) }) }
+        }
+    }
+}
+
+/// A piece of the timeline ending where the recording was: what is kept, and in red what is left out.
+priv fn draw_strip(r: Recording, now_ns: u64, mut v: ui.View<Msg>) {
+    let end = r.kept() + r.lost()
+    let start = std.num.max<f64>(r.kept() - std.num.max<f64>(r.lost(), 4.0), 0.0)
+    let at = std.num.clamp<f64>((r.clock_at(now_ns) - start) / std.num.max<f64>(end - start, 0.1), 0.0, 1.0).to_f32()
+    let room = SHOT_W - 4.0
+    v.col("strip", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 3.0 }) { mut v =>
+        v.decorative()
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }) { mut v =>
+            let kept = v.style(ui.Style { bg: .Some(veil(BONE, 0.75)), radius: 2.0 })
+            v.rect("kept", ui.Box { w: .Fixed { pt: room * at }, h: .Fixed { pt: 8.0 }, style: kept })
+            let head = v.style(ui.Style { bg: .Some(ink(BRIGHT)), radius: 2.0 })
+            v.rect("head", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: head })
+            let out = v.style(ui.Style { bg: .Some(veil(ARTERY, 0.38)), radius: 2.0 })
+            v.rect("out", ui.Box { w: .Fixed { pt: room * (1.0 - at) }, h: .Fixed { pt: 8.0 }, style: out })
+        }
+        v.row("names", ui.Box { w: .Fill }) { mut v =>
+            if r.kept() >= MIN_CLIP { say(mut v, "kept", "Kept", 10.0, ui.FACE_MEDIUM, MUTED) }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            say(mut v, "out", "Left out", 10.0, ui.FACE_MEDIUM, BRIGHT)
+        }
     }
 }
 

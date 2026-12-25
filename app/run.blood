@@ -252,6 +252,16 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     r.silent = s.silent() && !r.paused
     r.playing = Engine.replay_playing() == 1u32
     if r.playing && !r.went_back() { Engine.replay_stop() }
+    if r.rewind_ns != 0 {
+        let there = r.rewound(a.now_ns) >= 1.0
+        r.picture = Engine.replay_picture(r.showing(a.now_ns), r.slide(a.now_ns))
+        if there { r.rewind_ns = 0 }
+        if there && r.went_back() && !r.stopping {
+            a.rec = .Some(move r)
+            a.play_lead_in()
+            return
+        }
+    }
     if s.state == "failed" { a.tell(s.error); a.offer_leftover(); return }
     if s.state != "done" { a.rec = .Some(move r); return }
     if r.drop {
@@ -299,15 +309,19 @@ priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
     let skips = take_back(now.skips, rec_loudness(redo_from(now.skips, s.seconds)), s.seconds)
     save_skips(now.dir, now.id, skips)?
     let first = !now.went_back()
-    let picture = Engine.replay_picture(lead_in(skips).1)
+    // Pressed again on the way, it carries on from what is showing.
+    let rewind_from = if first { s.seconds } else { now.showing(a.now_ns) }
+    let calm = Engine.less_motion() == 1u32
+    let picture = Engine.replay_picture(if calm { lead_in(skips).1 } else { rewind_from }, 0.0)
     let (w, h) = (CARD_W.to_f64(), CARD_H.to_f64())
     let card = if first { ui.app.Point { x: Engine.beside_x(w, h).to_f32(), y: Engine.beside_y(w, h).to_f32() } } else { now.card }
     let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
     if move held is .Some(r) {
         let before = if first { r.skips.clone() } else { r.before.clone() }
-        a.rec = .Some(Recording { skips: move skips, before: move before, card, picture, shape: ui.Size { w: std.num.max<f32>(s.width.to_f32(), 1.0), h: std.num.max<f32>(s.height.to_f32(), 1.0) }, paused: true, sure: false, seconds: s.seconds, ..r })
+        a.rec = .Some(Recording { skips: move skips, before: move before, card, picture, rewind_from, rewind_ns: if calm { 0 } else { a.now_ns }, playing: false, shape: ui.Size { w: std.num.max<f32>(s.width.to_f32(), 1.0), h: std.num.max<f32>(s.height.to_f32(), 1.0) }, paused: true, sure: false, seconds: s.seconds, ..r })
     }
-    a.play_lead_in()
+    Engine.replay_stop()
+    if calm { a.play_lead_in() }
 }
 
 /// Plays what was said just before the place it went back to.
@@ -329,7 +343,7 @@ priv fn App.keep_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
     Engine.replay_stop()
     save_skips(now.dir, now.id, now.before)?
     let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
-    if move held is .Some(r) { a.rec = .Some(Recording { skips: r.before.clone(), before: [], playing: false, ..r }) }
+    if move held is .Some(r) { a.rec = .Some(Recording { skips: r.before.clone(), before: [], playing: false, rewind_ns: 0, ..r }) }
 }
 
 /// The playback stops first, so the microphone does not hear it.
@@ -755,7 +769,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
 
 priv fn App.card_picture(a: App) -> u64 { if a.rec is .Some(r) { if r.went_back() { return r.picture } }; 0 }
 
-priv fn App.moving_panel(a: App) -> bool { if a.rec is .Some(r) { r.moving } else { false } }
+priv fn App.moving_panel(a: App) -> bool { if a.rec is .Some(r) { r.moving || r.rewind_ns != 0 } else { false } }
 
 priv fn busy(a: App, d: Desk) -> bool { a.playing || a.stale || a.now_ns < d.hot_until || a.todo.len() > 0 }
 
@@ -959,7 +973,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture == "hud" || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else { .Main }
@@ -1000,7 +1014,14 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                     if move held is .Some(r) { a.rec = .Some(Recording { before: [], skips: [Skip { from: r.seconds - 0.4, to: r.seconds + 1.0 }], sound: true, playing: true, ..r }) }
                     continue
                 }
-                if looks == 2 { looks = 3; a.on(.KeepThat); continue }
+                if looks == 2 {
+                    // Caught half way back.
+                    looks = 3
+                    let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
+                    if move held is .Some(r) { a.rec = .Some(Recording { rewind_from: r.seconds, rewind_ns: a.now_ns + SECOND * 3 / 4, playing: false, ..r }) }
+                    continue
+                }
+                if looks == 3 { looks = 4; a.on(.KeepThat); continue }
                 if a.rec is .Some(r) { if r.went_back() || !r.paused { std.sys.Stdio.eprintln("ui-check: Never mind did not keep everything"); return 1 } }
                 a.on(.PauseRecord)
             }
