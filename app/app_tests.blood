@@ -206,3 +206,18 @@ test "shapes to export can be added and removed, but one is always left" {
     a.on(.ExportShape { aspect: "16:9" })
     assert a.shapes == ["9:16", "4:5"] && a.undo.len() == 0
 }
+
+test "only a message about files can be clicked, and the next message clears it" {
+    let a = an_app()?
+    a.tell_files("Exported to /x/a.mp4", ["/x/a.mp4"])
+    assert a.toast_files == ["/x/a.mp4"] && a.toast_until > a.now_ns + 9_000_000_000
+    a.tell("Something else")
+    assert a.toast_files.len() == 0 && a.toast_until < a.now_ns + 5_000_000_000
+    a.tell_files("Export stopped.", [])
+    assert a.toast_files.len() == 0
+}
+
+test "the export message names the movie, or the folder of several" {
+    assert export_note(["/x/a.mp4"]) == "Exported to /x/a.mp4"
+    assert export_note(["/x/y/a-16x9.mp4", "/x/y/a-9x16.mp4"]) == "Exported 2 movies to /x/y/"
+}

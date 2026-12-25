@@ -192,7 +192,7 @@ priv fn export_card(a: App, mut v: ui.View<Msg>) {
         }
         say(mut v, "sizes", sizes_text, 12.5, ui.FACE_REGULAR, MUTED)
         say(mut v, "what", "${if a.shapes.len() > 1 { "${a.shapes.len()} movies, each " } else { "" }}${clock(a.p.duration())} long, 60 frames a second, MP4", 12.5, ui.FACE_REGULAR, MUTED)
-        if a.exported.len() > 0 { press(mut v, "show", "folder", "Show the last export", true, .Fill, 32.0, .Quiet, .Reveal) }
+        if a.exported.len() > 0 { press(mut v, "show", "folder", "Show the last export", true, .Fill, 32.0, .Quiet, .Reveal { files: a.exported.clone() }) }
         v.row("b", ui.Box { gap: 10.0 }) { mut v =>
             press(mut v, "go", "square.and.arrow.up", "Export", true, .Fill, 38.0, .Primary, .Export)
             press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })

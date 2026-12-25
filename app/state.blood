@@ -99,7 +99,8 @@ pub enum Msg {
     Trash
     Export
     CancelExport
-    Reveal
+    /// Select these in Finder.
+    Reveal { files: Vec<str> }
 }
 
 /// A gesture in progress. Edits are always redone from `before`, so dragging back undoes itself.
@@ -202,14 +203,15 @@ pub struct App {
     /// What the next export makes, and how it frames tall and square shapes the editor is not showing.
     pub shapes: Vec<str> = []
     pub shape_fill: bool = true
-    /// How many movies the running export makes. `exported` is the first.
-    pub movies: u64 = 0
     pub exporting: Option<f64> = .None
-    pub exported: str = ""
+    /// The movies of the last export, or of the one that is running.
+    pub exported: Vec<str> = []
     pub hearing: str = ""
     pub agents_record: bool = false
     pub toast: str = ""
     pub toast_until: u64 = 0
+    /// Clicking the message selects these in Finder.
+    pub toast_files: Vec<str> = []
     /// The project differs from the file, or from what the player shows.
     pub unsaved: bool = false
     pub stale: bool = false
@@ -224,6 +226,15 @@ pub fn App.new() -> App { App { p: Project { name: "" } } }
 pub fn App.tell(mut a: App, text: str) {
     a.toast = text.clone()
     a.toast_until = a.now_ns + 4_500_000_000
+    a.toast_files = []
+}
+
+/// A message about files, which stays long enough to be clicked.
+pub fn App.tell_files(mut a: App, text: str, files: Vec<str>) {
+    a.tell(text)
+    if files.len() == 0 { return }
+    a.toast_until = a.now_ns + 10_000_000_000
+    a.toast_files = files.clone()
 }
 
 /// Where a sound of this size goes on a meter: -60 dB and under is 0, the loudest is 1.

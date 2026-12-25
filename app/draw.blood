@@ -23,8 +23,15 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
 
 priv fn draw_toast(a: App, mut v: ui.View<Msg>) {
     v.col("toast", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 236.0 } }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(ink(LIFTED)), radius: 9.0, pad: ui.Insets.xy(16.0, 10.0), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.5, border_w: 1.0, border: .Some(veil(BRIGHT, 0.35)), overlay: true, blocks_input: false })
-        v.row("pill", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => say(mut v, "text", a.toast, 13.0, ui.FACE_MEDIUM, BONE) }
+        let link = a.toast_files.len() > 0
+        let st = v.style(ui.Style { bg: .Some(ink(LIFTED)), radius: 9.0, pad: ui.Insets.xy(16.0, 10.0), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.5, border_w: 1.0, border: .Some(veil(BRIGHT, if link { 0.7 } else { 0.35 })), hover_bg: if link { .Some(ink(0x3f1d22u32)) } else { .None }, overlay: true, blocks_input: link })
+        v.row("pill", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
+            if link {
+                v.on_click(.Reveal { files: a.toast_files.clone() })
+                v.system_symbol("folder", "folder", 18.0, 13.0, 2u8, .Color { color: ink(BRIGHT) })
+            }
+            say(mut v, "text", a.toast, 13.0, ui.FACE_MEDIUM, BONE)
+        }
     }
 }
 

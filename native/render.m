@@ -662,8 +662,10 @@ size_t bs_pick_video(uint8_t *out, size_t cap) {
   p.allowedContentTypes = @[UTTypeMovie]; p.prompt = @"Add to timeline";
   return [p runModal] == NSModalResponseOK && p.URL ? BSOut(p.URL.path, out, cap) : 0;
 }
-void bs_reveal(const uint8_t *path, size_t n) {
-  [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:BSStr(path, n)]]];
+void bs_reveal(const uint8_t *paths, size_t n) {
+  NSMutableArray<NSURL *> *all = [NSMutableArray new];
+  for (NSString *p in [BSStr(paths, n) componentsSeparatedByString:@"\n"]) if (p.length) [all addObject:[NSURL fileURLWithPath:p]];
+  if (all.count) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:all];
 }
 int32_t bs_trash(const uint8_t *path, size_t n) {
   @autoreleasepool {

@@ -53,7 +53,7 @@ size_t   bs_transcribe_poll(uint8_t *out, size_t cap); // "" while running, else
 
 // Desktop helpers
 size_t   bs_pick_video(uint8_t *out, size_t cap);
-void     bs_reveal(const uint8_t *path, size_t n);
+void     bs_reveal(const uint8_t *paths, size_t n); // selects them in Finder, one path a line
 int32_t  bs_trash(const uint8_t *path, size_t n); // 0 when it is in the Trash. Tests set BLOODCAP_TRASH to use a folder instead
 uint64_t bs_folder_bytes(const uint8_t *path, size_t n);
 

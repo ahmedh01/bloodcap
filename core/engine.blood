@@ -35,7 +35,7 @@ pub extern service Engine {
     fn transcribe_sound(from: u64, mut out: [f32]) -> u64 = "bs_transcribe_sound"
     fn transcribe_poll(mut out: [u8]) -> u64 = "bs_transcribe_poll"
     fn pick_video(mut out: [u8]) -> u64 = "bs_pick_video"
-    fn reveal(path: [u8]) = "bs_reveal"
+    fn reveal(paths: [u8]) = "bs_reveal"
     fn trash(path: [u8]) -> i32 = "bs_trash"
     fn folder_bytes(path: [u8]) -> u64 = "bs_folder_bytes"
     fn png(px: [u8], w: u32, h: u32, out: [u8]) -> i32 = "bs_png"
