@@ -15,6 +15,8 @@ pub extern service Engine {
     fn rec_pause() = "bs_rec_pause"
     fn rec_resume() = "bs_rec_resume"
     fn rec_stop() = "bs_rec_stop"
+    fn rec_mouse(x: f64, y: f64, click: u32) -> f64 = "bs_rec_mouse"
+    fn changes(path: [u8], mut out: [f64]) -> u64 = "bs_changes"
     fn rec_status(mut out: [u8]) -> u64 = "bs_rec_status"
     fn rec_loudness(end: f64, mut out: [f32]) -> u64 = "bs_rec_loudness"
     fn replay_play(from: f64, to: f64, hush: u32) -> u32 = "bs_replay_play"
@@ -83,6 +85,8 @@ pub struct RecConfig {
     pub mic_id: str = ""
     pub system: bool = false
     pub camera: str = ""
+    /// An agent moves the drawn mouse with `rec_mouse`, and the real one is ignored.
+    pub led: bool = false
     /// Synthetic picture instead of the screen, for tests.
     pub synthetic: bool = false
     /// Its microphone hears nothing.
@@ -291,6 +295,23 @@ pub fn import_take(dir: str, p: Project, path: str) -> Take needs { Engine, std.
     let slash = path.len()
     while slash > 0 && path.byte(slash - 1) != '/' { slash -= 1 }
     Take { id, name: path[slash..].clone(), video: file, duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks }
+}
+
+/// The seconds at which a movie's picture changed, for the first hour at 60 a second.
+priv fn picture_changes(path: str) -> Vec<f64> needs { Engine } {
+    let b: Vec<f64> = []
+    for _ in 0..216000u64 { b.push(0.0) }
+    let n = std.num.min<u64>(Engine.changes(path, mut b), b.len())
+    let out: Vec<f64> = []
+    for i in 0..n { out.push(b[i]) }
+    out
+}
+
+/// What `Project.cut_waits` should cut, for every take.
+pub fn find_waits(dir: str, p: Project, keep: f64) -> Vec<Vec<(f64, f64)>> needs { Engine, std.sys.Fs } {
+    let out: Vec<Vec<(f64, f64)>> = []
+    for t in p.takes { out.push(waits(picture_changes(media_path(dir, t.id, t.video)), load_pointer(dir, t), t.duration, keep)) }
+    out
 }
 
 /// Renders one edited frame to a PNG.

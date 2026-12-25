@@ -8,7 +8,7 @@ priv const TOP_H: f32 = 52.0
 /// Room for the red, yellow and green window buttons.
 priv const LIGHTS_W: f32 = 92.0
 priv const SIDE_W: f32 = 288.0
-priv const TIME_H: f32 = 214.0
+priv const TIME_H: f32 = 252.0
 
 pub fn draw_main(a: App, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(ink(NIGHT)) })
@@ -23,7 +23,7 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_toast(a: App, mut v: ui.View<Msg>) {
-    v.col("toast", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 236.0 } }) { mut v =>
+    v.col("toast", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 274.0 } }) { mut v =>
         let link = a.toast_files.len() > 0
         let st = v.style(ui.Style { bg: .Some(ink(LIFTED)), radius: 9.0, pad: ui.Insets.xy(16.0, 10.0), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.5, border_w: 1.0, border: .Some(veil(BRIGHT, if link { 0.7 } else { 0.35 })), hover_bg: if link { .Some(ink(0x3f1d22u32)) } else { .None }, overlay: true, blocks_input: link })
         v.row("pill", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
@@ -101,6 +101,7 @@ priv fn editor_keys(mut v: ui.View<Msg>) {
     v.key(.Delete, ui.Mods {}, .Delete)
     v.key(.Char { ch: 's' }, ui.Mods {}, .Split)
     v.key(.Char { ch: 'z' }, ui.Mods {}, .AddZoom)
+    v.key(.Char { ch: 't' }, ui.Mods {}, .AddLine)
     v.key(.Char { ch: 'z' }, cmd, .Undo)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
     v.key(.Char { ch: 'd' }, cmd, .Duplicate)
@@ -243,8 +244,16 @@ priv fn side_clip(a: App, mut v: ui.View<Msg>) {
         dial(mut v, "scale", "Level", times(z.scale), z.scale, 1.1, 5.0) { x => Msg.ZoomScale { v: std.f64.round(x * 10.0) / 10.0 } }
         flip(mut v, "follow", "Follow the pointer", z.follow, .ZoomFollow)
         press(mut v, "delete", "trash", "Delete zoom", true, .Fill, 32.0, .Quiet, .Delete)
+    } else if a.p.find_line(a.line) is .Some((ti, i)) {
+        let l = a.p.takes[ti].lines[i]
+        heading(mut v, "h", "Words on screen")
+        let field = v.style(ui.Style { bg: .Some(ink(RAISED)), hover_bg: .Some(ink(LIFTED)), radius: 7.0, color: .Some(ink(BONE)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(10.0, 6.0) })
+        v.field("text", "Words on screen", l.text, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field }) { move t => Msg.LineText { text: move t } }
+        choice(mut v, "place", ["Bottom", "Top", "Title"], if l.place == "top" { 1 } else if l.place == "title" { 2 } else { 0 }) { i => Msg.LinePlace { place: if i == 1 { "top" } else if i == 2 { "title" } else { "bottom" } } }
+        say(mut v, "tip", if l.place == "title" { "*stars* add colour, | starts a small line." } else { "Put *stars* around words to colour them." }, 12.0, ui.FACE_REGULAR, MUTED)
+        press(mut v, "delete", "trash", "Delete words", true, .Fill, 32.0, .Quiet, .Delete)
     } else {
-        say(mut v, "none", "Click a clip or a zoom in the timeline.", 12.5, ui.FACE_REGULAR, MUTED)
+        say(mut v, "none", "Click a clip, a zoom or words below.", 12.5, ui.FACE_REGULAR, MUTED)
     }
     let spares = a.spares()
     if spares.len() == 0 { return }
@@ -322,6 +331,7 @@ priv fn draw_timeline(a: App, mut v: ui.View<Msg>) {
             v.row("time", ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug }) { mut v => say(mut v, "t", "${clock(a.playhead)} / ${clock(a.p.duration())}", 12.5, ui.FACE_MONO, MUTED) }
             press(mut v, "split", "scissors", "Split", true, .Fixed { pt: 76.0 }, 30.0, .Bare, .Split)
             press(mut v, "zoom", "plus.magnifyingglass", "Zoom", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .AddZoom)
+            press(mut v, "line", "textformat", "Text", true, .Fixed { pt: 74.0 }, 30.0, .Bare, .AddLine)
             press(mut v, "delete", "trash", "Delete", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .Delete)
             v.space()
             icon(mut v, "out", "minus", "Show more of the timeline", false, .Closer { f: 0.6667 })
@@ -335,6 +345,7 @@ priv fn draw_timeline(a: App, mut v: ui.View<Msg>) {
                 draw_ruler(a, mut v)
                 draw_clips(a, mut v)
                 draw_zooms(a, mut v)
+                draw_lines(a, mut v)
             }
             let x = LANE_X + (a.playhead - a.left) * a.pps()
             if x >= 0.0 && x <= a.width {
@@ -465,6 +476,47 @@ priv fn draw_zooms(a: App, mut v: ui.View<Msg>) {
                 }
             }
             at += c.length()
+        }
+    }
+}
+
+priv fn draw_lines(a: App, mut v: ui.View<Msg>) {
+    let pps = a.pps()
+    let right = a.left + (a.width - LANE_X) / pps
+    v.row("lines", ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+        let pen = a.left
+        let all = a.p.shown_lines()
+        for n in 0..all.len() {
+            let l = all[n]
+            let from = std.num.max<f64>(l.t0, a.left)
+            let to = std.num.min<f64>(l.t1, right)
+            if to <= from { continue }
+            let id = l.id
+            let w = ((to - from) * pps).to_f32()
+            v.row_at("words", n, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                v.spacer("lead", .Fixed { pt: ((from - pen) * pps).to_f32() }, .Fill)
+                let st = v.style(ui.Style { bg: .Some(ink(if a.line == id { ARTERY } else { 0x3a2a2cu32 })), radius: 7.0, clip_children: true })
+                v.stack("bar", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v =>
+                    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(veil(BONE, 0.10)), font: ui.Font.sized(0.0, 0u8) })
+                    let edge = v.style(ui.Style { bg: .Some(veil(BONE, 0.12)), hover_bg: .Some(veil(BONE, 0.55)), font: ui.Font.sized(0.0, 0u8) })
+                    v.row("grips", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.button_box("l", "Words start", .Fixed { pt: 6.0 }, .Fill, edge, .PickLine { id })
+                        v.on_drag { ev => Option<Msg>.Some(.DragLine { id, part: .Left, stage: ev.kind, dx: ev.dx.to_f64() }) }
+                        v.button_box("body", "Words: ${l.text}", .Fill, .Fill, clear, .PickLine { id })
+                        v.on_drag { ev => Option<Msg>.Some(.DragLine { id, part: .Body, stage: ev.kind, dx: ev.dx.to_f64() }) }
+                        v.button_box("r", "Words end", .Fixed { pt: 6.0 }, .Fill, edge, .PickLine { id })
+                        v.on_drag { ev => Option<Msg>.Some(.DragLine { id, part: .Right, stage: ev.kind, dx: ev.dx.to_f64() }) }
+                    }
+                    let room = ((w - 24.0) / 7.6 - 2.0).to_f64()
+                    if room > 3.0 {
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                            v.decorative()
+                            say(mut v, "x", short_text(l.text.replace("*", "").replace("|", " "), room.to_u64()), 11.0, ui.FACE_MEDIUM, BONE)
+                        }
+                    }
+                }
+            }
+            pen = to
         }
     }
 }

@@ -51,6 +51,7 @@ pub fn App.open(mut a: App, dir: str) needs { Engine, std.sys.Fs } {
             a.redo = []
             a.clip = 0
             a.zoom = 0
+            a.line = 0
             a.playhead = 0.0
             a.closer = 1.0
             a.has_frame = false
@@ -145,6 +146,7 @@ priv fn App.file_take(mut a: App, mut d: Desk, id: str, at: Option<f64>) needs {
     d.pointers = []
     a.clip = clip
     a.zoom = 0
+    a.line = 0
     a.playhead = a.p.clip_start(a.p.clip_index(clip) ?? 0)
     a.settle()
     a.save()
@@ -216,6 +218,7 @@ priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Eng
     a.playing = false
     a.sheet = .Closed
     let id = new_take_id(a.dir, a.p)
+    if !by_agent { a.cfg.led = false }
     a.mics = mics()
     let mic_gone = if a.cfg.mic && a.mic_missing() { a.mic_name.clone() } else { "" }
     a.rec = .Some(Recording { id: id.clone(), dir: a.dir.clone(), at: if a.at_playhead && a.p.clips.len() > 0 { .Some(a.playhead) } else { .None }, begin_ns: a.now_ns + wait_s * SECOND, by_agent, mic_gone, spot: panel_spot(), keys: Engine.keys_on() == 1u32 })
@@ -720,6 +723,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
             fail EditError { message: "macOS did not list the screens." }
         }
         if q.verb == "record" {
+            a.cfg.led = q.led
             a.cfg.display = q.display
             a.cfg.window = q.window
             a.use_area = q.area.w > 0.0
@@ -732,6 +736,12 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
             return Answer { ok: true, text: "Recording starts in 3 seconds." }
         }
         let .Some(r) = a.rec else { fail EditError { message: "Nothing is being recorded." } }
+        if q.verb == "mouse" {
+            let wait = Engine.rec_mouse(q.x, q.y, if q.click { 1u32 } else { 0u32 })
+            if wait == -2.0 { fail EditError { message: "The recording is paused. Call record_resume first." } }
+            if wait < 0.0 { fail EditError { message: "This recording does not have a mouse to lead. Start one with lead_mouse, and wait out the countdown." } }
+            return Answer { ok: true, wait, text: if q.click { "Clicked. Now do the real click." } else { "The mouse is there." } }
+        }
         if q.verb == "pause" { if !r.paused { Engine.rec_pause() }; return Answer { ok: true, text: "Paused at ${clock(r.kept())}." } }
         if q.verb == "resume" { if r.paused { carry_on() }; return Answer { ok: true, text: "Recording again." } }
         if q.verb == "stop" { a.perform(mut d, .StopRecord)?; return Answer { ok: true, text: "Stopping." } }
@@ -830,17 +840,17 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
     if a.rec is .Some(rec) {
         sh.window_with(.Hud, "$PRODUCT recording", ui.app.WindowSpec {
             kind: .OverlayHud { size: ui.app.Size { w: HUD_W, h: HUD_H }, origin: .Some(rec.spot) }
-            screen_share_private: true
+            screen_share_private: !a.film
         })
         if rec.sure && !rec.stopping {
             sh.window_with(.Ask, "$PRODUCT asks", ui.app.WindowSpec {
                 kind: .OverlayHud { size: ui.app.Size { w: ASK_W, h: ASK_H }, origin: .Some(rec.ask) }
-                screen_share_private: true
+                screen_share_private: !a.film
             })
         } else if rec.went_back() && !rec.stopping {
             sh.window_with(.Card, "$PRODUCT went back", ui.app.WindowSpec {
                 kind: .OverlayHud { size: ui.app.Size { w: CARD_W, h: CARD_H }, origin: .Some(rec.card) }
-                screen_share_private: true
+                screen_share_private: !a.film
             })
         }
     }
@@ -860,6 +870,7 @@ priv fn App.start(mut a: App) needs { std.sys.Host } {
     a.cfg.system = s.system
     a.cfg.camera = s.camera.clone()
     a.area = s.area
+    a.film = (std.sys.Env.var("BLOODCAP_FILM") ?? "") == "1"
     a.list()
 }
 

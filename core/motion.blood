@@ -148,6 +148,15 @@ priv fn chase(mut s: Spring, want: f64, pointer: Spring, half: f64, mut held: bo
     s.v = pointer.v
 }
 
+/// Whether the mouse is in the same place on both sides of a cut.
+priv fn rests(p: Project, pointers: Vec<Vec<Sample>>, a: Clip, b: Clip) -> bool {
+    let .Some(ti) = p.take_index(a.take) else { return false }
+    if pointers[ti].len() == 0 { return false }
+    let u = pointers[ti][sample_at(pointers[ti], a.end)]
+    let w = pointers[ti][sample_at(pointers[ti], b.start)]
+    std.f64.abs(u.x - w.x) + std.f64.abs(u.y - w.y) < 0.01
+}
+
 /// Builds the motion table. `pointers[i]` belongs to `p.takes[i]`.
 pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
     let (cw, ch) = canvas_size(p.style.aspect, 1080)
@@ -176,8 +185,10 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
             clip_at += p.clips[ix].length()
             // A split that still plays straight through must not disturb the camera.
             let joined = p.clips[ix].take == p.clips[ix + 1].take && std.f64.abs(p.clips[ix].end - p.clips[ix + 1].start) < 0.001
+            // Nor must a cut in a wait, which nobody sees: the mouse is where it was.
+            let unseen = p.clips[ix].take == p.clips[ix + 1].take && p.clips[ix].end <= p.clips[ix + 1].start && rests(p, pointers, p.clips[ix], p.clips[ix + 1])
             ix += 1
-            if !joined { fresh = true }
+            if !joined && !unseen { fresh = true }
         }
         let c = p.clips[ix]
         let src = std.num.min<f64>(c.start + (t - clip_at) * c.speed, c.end)
@@ -260,6 +271,9 @@ pub struct PlanWord { pub t0: f64, pub text: str }
 pub struct PlanCaption { pub t0: f64, pub t1: f64, pub words: Vec<PlanWord> }
 
 @derive(std.Json)
+pub struct PlanLine { pub t0: f64, pub t1: f64, pub text: str, pub place: str }
+
+@derive(std.Json)
 pub struct PlanCamera { pub show: bool, pub round: bool, pub corner: u64, pub size: f64 }
 
 @derive(std.Json)
@@ -276,6 +290,7 @@ pub struct Plan {
     pub camera: PlanCamera
     pub clips: Vec<PlanClip>
     pub captions: Vec<PlanCaption>
+    pub lines: Vec<PlanLine>
 }
 
 pub struct Backdrop { pub name: str, pub colors: Vec<str> }
@@ -336,6 +351,8 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
             start: c.start, len: c.end - c.start, speed: c.speed, volume: c.volume, clip: clip_box.clone()
         })
     }
+    let lines: Vec<PlanLine> = []
+    for l in p.shown_lines() { lines.push(PlanLine { t0: l.t0, t1: l.t1, text: l.text.clone(), place: l.place.clone() }) }
     let looks = backdrops()
     let look = std.num.min<u64>(p.style.background, looks.len() - 1)
     let tall = p.style.aspect == "9:16" || p.style.aspect == "4:5"
@@ -343,7 +360,7 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
         w, h, fps, accent: ACCENT, background: looks[look].colors.clone()
         radius: p.style.radius, shadow: p.style.shadow, cursor: p.style.cursor, captionSize: p.style.caption_size
         camera: PlanCamera { show: p.style.camera, round: p.style.camera_round, corner: p.style.camera_corner, size: p.style.camera_size }
-        clips: move clips
+        clips: move clips, lines: move lines
         captions: if p.style.captions { phrases(p.transcript(), if tall { 3 } else { 6 }, if tall { 18 } else { 36 }) } else { [] }
     }
 }

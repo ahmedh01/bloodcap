@@ -37,6 +37,9 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   BOOL _heard;    // the microphone has made a sound
   double _loudAt; // and when it last did, in recorded seconds
   BOOL _fresh;    // the held picture has not been remembered for "Redo that" yet
+  // The mouse an agent leads: from, to, and the recorded seconds it moves between.
+  double _ax, _ay, _bx, _by, _a, _b;
+  BOOL _press;
   NSMutableData *_loud; // floats: the loudest sound in each LOUD_STEP of the recording
 }
 
@@ -234,7 +237,11 @@ static const double LOUD_STEP = 0.05;
         if (pick) {
           NSMutableArray *mine = [NSMutableArray new]; // never film our own controls
           for (SCRunningApplication *a in c.applications) if (a.processID == getpid()) [mine addObject:a];
-          filter = [[SCContentFilter alloc] initWithDisplay:pick excludingApplications:mine exceptingWindows:@[]];
+          if (getenv("BLOODCAP_FILM")) { // macOS takes a second copy of this app for the same one, so to film it leave out only our windows
+            NSMutableArray *ours = [NSMutableArray new];
+            for (SCWindow *w in c.windows) if (w.owningApplication.processID == getpid()) [ours addObject:w];
+            filter = [[SCContentFilter alloc] initWithDisplay:pick excludingWindows:ours];
+          } else filter = [[SCContentFilter alloc] initWithDisplay:pick excludingApplications:mine exceptingWindows:@[]];
           self->_area = pick.frame;
           if (cut) {
             source = CGRectIntersection(CGRectMake([part[@"x"] doubleValue], [part[@"y"] doubleValue], [part[@"w"] doubleValue], [part[@"h"] doubleValue]), (CGRect){CGPointZero, pick.frame.size});
@@ -349,6 +356,27 @@ static BOOL OverOwnWindow(CGPoint p) {
   return NO;
 }
 
+// Where the led mouse is at a recorded second: a gentle start and stop, along a slight curve.
+- (CGPoint)ledAt:(double)s {
+  double k = _b > _a ? MIN(1, MAX(0, (s - _a) / (_b - _a))) : 1;
+  k = k * k * k * (k * (k * 6 - 15) + 10);
+  double dx = _bx - _ax, dy = _by - _ay, bend = 0.06 * sin(M_PI * k);
+  return CGPointMake(_ax + dx * k - dy * bend, _ay + dy * k + dx * bend);
+}
+
+static const double PRESS_AFTER = 0.08, PRESS_FOR = 0.12;
+
+- (double)leadTo:(CGPoint)p click:(BOOL)click {
+  if (_state != RecRunning || ![_cfg[@"led"] boolValue]) return -1;
+  if (_paused) return -2;
+  double s = [self seconds];
+  CGPoint from = [self ledAt:s];
+  _ax = from.x; _ay = from.y; _bx = MIN(1, MAX(0, p.x)); _by = MIN(1, MAX(0, p.y));
+  double far = hypot(_bx - _ax, _by - _ay);
+  _a = s; _b = s + (far < 0.002 ? 0 : 0.4 + 0.55 * far); _press = click;
+  return _b - _a + (click ? PRESS_AFTER + PRESS_FOR : 0);
+}
+
 - (void)openPointer {
   _pointer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _q);
   dispatch_source_set_timer(_pointer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 120, NSEC_PER_MSEC);
@@ -360,6 +388,12 @@ static BOOL OverOwnWindow(CGPoint p) {
       CGRect r;
       NSDictionary *b = info.firstObject[(id)kCGWindowBounds];
       if (b && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)b, &r) && r.size.width > 1) self->_area = r;
+    }
+    if ([self->_cfg[@"led"] boolValue]) {
+      double s = [self seconds];
+      CGPoint p = [self ledAt:s];
+      [self writePointerX:p.x y:p.y down:self->_press && s >= self->_b + PRESS_AFTER && s < self->_b + PRESS_AFTER + PRESS_FOR at:s];
+      return;
     }
     CGEventRef e = CGEventCreate(NULL);
     CGPoint p = CGEventGetLocation(e);
@@ -407,6 +441,12 @@ static BOOL OverOwnWindow(CGPoint p) {
     CVPixelBufferRelease(px);
     if (self->_paused || self->_state != RecRunning) return;
     s = [self seconds];
+    if ([self->_cfg[@"led"] boolValue]) {
+      CGPoint p = [self ledAt:s];
+      [self writePointerX:p.x y:p.y down:self->_press && s >= self->_b + PRESS_AFTER && s < self->_b + PRESS_AFTER + PRESS_FOR at:s];
+      self->_fakeFrame++;
+      return;
+    }
     // The pointer glides between two targets and clicks at 1.5 s and 3.5 s.
     double k = MIN(1, MAX(0, s < 2.5 ? s / 1.2 : (s - 2.5) / 0.8)); k = k * k * (3 - 2 * k);
     double x = s < 2.5 ? 0.5 + (0.22 - 0.5) * k : 0.22 + (0.8 - 0.22) * k, y = s < 2.5 ? 0.5 + (0.3 - 0.5) * k : 0.3 + (0.72 - 0.3) * k;
@@ -442,6 +482,7 @@ static BOOL OverOwnWindow(CGPoint p) {
   _resumeAt = _lastVideo = _lastSys = _lastMic = _lastCam = kCMTimeInvalid;
   _writer = _camWriter = nil; _video = _sys = _mic = _cam = nil;
   _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0; _loud = [NSMutableData new]; _fresh = NO;
+  _ax = _bx = 0.5; _ay = _by = 0.55; _a = _b = 0; _press = NO;
   BSReplayForget();
   if ([cfg[@"synthetic"] boolValue]) [self openFake]; else [self openStream];
 }
@@ -520,6 +561,12 @@ void bs_rec_stop(void) {
     if (r->_state == RecStarting) { [r teardown]; r->_error = @"Stopped before the first frame arrived."; r->_state = RecFailed; }
     else if (r->_state == RecRunning) [r finishAs:RecDone];
   });
+}
+double bs_rec_mouse(double x, double y, uint32_t click) {
+  BSRecorder *r = Rec();
+  __block double took;
+  dispatch_sync(r->_q, ^{ took = [r leadTo:CGPointMake(x, y) click:click != 0]; });
+  return took;
 }
 size_t bs_rec_loudness(double end, float *out, size_t cap) {
   BSRecorder *r = Rec();

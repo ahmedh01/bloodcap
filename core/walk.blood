@@ -1,0 +1,125 @@
+/// What a walkthrough needs on top of a recording: words on screen, and the waiting cut out.
+namespace studio
+
+/// Words shown over the picture, in the take's own time like a zoom.
+@derive(std.Json, Eq)
+pub struct Line {
+    pub id: u64
+    pub start: f64
+    pub end: f64
+    /// `*word*` is shown in the accent colour. In a title, `|` starts the smaller second line.
+    pub text: str
+    /// `bottom`, `top`, or `title`, which covers the picture.
+    pub place: str = "bottom"
+}
+
+/// A line with the timeline seconds it shows at.
+@derive(std.Json, Eq)
+pub struct Shown { pub id: u64, pub t0: f64, pub t1: f64, pub text: str, pub place: str }
+
+pub fn valid_place(s: str) -> bool { s == "bottom" || s == "top" || s == "title" }
+
+/// The take and take seconds that play from timeline second `from` to `to`. It can run across cuts,
+/// as long as the recording carries on forwards; otherwise it stops where the clip does.
+pub fn Project.span(p: Project, from: f64, to: f64) -> (str, f64, f64) fails { EditError } {
+    let .Some((ix, src)) = p.locate(from) else { fail EditError { message: "The timeline is empty." } }
+    let c = p.clips[ix]
+    let end = std.num.min<f64>(src + (to - from) * c.speed, c.end)
+    if p.locate(std.num.min<f64>(to, p.duration())) is .Some((jx, last)) {
+        if jx > ix && p.clips[jx].take == c.take && last > src { end = last }
+    }
+    (c.take.clone(), src, end)
+}
+
+/// Shows words from one timeline second to another. Returns the line's id.
+pub fn Project.add_line(mut p: Project, from: f64, to: f64, text: str, place: str) -> u64 fails { EditError } {
+    if !(from >= 0.0 && to > from) { fail EditError { message: "The words must end after they start." } }
+    if text.trim().len() == 0 { fail EditError { message: "Give some words to show." } }
+    if !valid_place(place) { fail EditError { message: "place must be bottom, top or title." } }
+    let (take, start, end) = p.span(from, to)?
+    if end - start < 0.3 { fail EditError { message: "Words must show for at least 0.3 seconds." } }
+    let ti = p.take_index(take) ?? 0
+    for l in p.takes[ti].lines { if start < l.end - 0.001 && end > l.start + 0.001 { fail EditError { message: "That overlaps words ${l.id}: ${l.text}" } } }
+    let id = p.next_id
+    p.next_id += 1
+    p.takes[ti].lines.push(Line { id, start, end, text: text.trim().clone(), place: place.clone() })
+    p.takes[ti].lines.sort_by { a, b => if a.start < b.start { Ordering.Less } else { Ordering.Greater } }
+    id
+}
+
+pub fn Project.find_line(p: Project, id: u64) -> Option<(u64, u64)> {
+    for t in 0..p.takes.len() {
+        for i in 0..p.takes[t].lines.len() { if p.takes[t].lines[i].id == id { return .Some((t, i)) } }
+    }
+    .None
+}
+
+pub fn Project.remove_line(mut p: Project, id: u64) fails { EditError } {
+    let .Some((t, i)) = p.find_line(id) else { fail EditError { message: "There are no words with id $id." } }
+    let _ = p.takes[t].lines.remove(i) ?? Line { id: 0, start: 0.0, end: 0.0, text: "" }
+}
+
+/// Every line as the edited timeline shows it. One that runs across a cut stays one.
+pub fn Project.shown_lines(p: Project) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    let at: f64 = 0.0
+    for c in p.clips {
+        if p.take_index(c.take) is .Some(ti) {
+            for l in p.takes[ti].lines {
+                let s = std.num.max<f64>(l.start, c.start)
+                let e = std.num.min<f64>(l.end, c.end)
+                if e <= s { continue }
+                let (t0, t1) = (at + (s - c.start) / c.speed, at + (e - c.start) / c.speed)
+                let n = out.len()
+                if n > 0 && out[n - 1].id == l.id && t0 - out[n - 1].t1 < 0.02 { out[n - 1].t1 = t1 }
+                else { out.push(Shown { id: l.id, t0, t1, text: l.text.clone(), place: l.place.clone() }) }
+            }
+        }
+        at += c.length()
+    }
+    out
+}
+
+/// Stretches of a take where nothing on the screen changes and the mouse rests, after `keep` seconds of
+/// each are left in to look at. `frames` are the seconds at which the picture changed.
+pub fn waits(frames: Vec<f64>, track: Vec<Sample>, duration: f64, keep: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let lead: f64 = 0.05
+    let last: f64 = 0.0
+    let (i, j): (u64, u64) = (0, 1)
+    loop {
+        while j < track.len() && !stirs(track[j - 1], track[j]) { j += 1 }
+        let next = duration
+        let from_track = false
+        if i < frames.len() && frames[i] < next { next = frames[i] }
+        if j < track.len() && track[j].t < next { next = track[j].t; from_track = true }
+        if next - last > keep + 0.15 { out.push((last + keep, next - lead)) }
+        last = std.num.max<f64>(last, next)
+        if from_track { j += 1 } else if i < frames.len() && frames[i] < duration { i += 1 } else { break }
+    }
+    out
+}
+
+priv fn stirs(a: Sample, b: Sample) -> bool { a.down != b.down || std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) > 0.0004 }
+
+/// Cuts take seconds out of every clip that plays them. `cuts[i]` belongs to `p.takes[i]`, in order.
+/// Returns how many seconds went.
+pub fn Project.cut_waits(mut p: Project, cuts: Vec<Vec<(f64, f64)>>) -> f64 fails { EditError } {
+    let before = p.duration()
+    let ix = p.clips.len()
+    while ix > 0 { // back to front, so what is still to do does not move
+        ix -= 1
+        let c = p.clips[ix].clone()
+        let .Some(ti) = p.take_index(c.take) else { continue }
+        if ti >= cuts.len() { continue }
+        let at = p.clip_start(ix)
+        let k = cuts[ti].len()
+        while k > 0 {
+            k -= 1
+            let a = std.num.max<f64>(cuts[ti][k].0, c.start)
+            let b = std.num.min<f64>(cuts[ti][k].1, c.end)
+            if b - a >= 0.1 { p.cut_range(at + (a - c.start) / c.speed, at + (b - c.start) / c.speed)? }
+        }
+    }
+    before - p.duration()
+}

@@ -39,6 +39,16 @@ assert timeline()["clips"][0]["clip"] == last
 for z in timeline()["zooms"]:
     if z["zoom"] in {x["zoom"] for x in timeline()["zooms"]}: tool("delete_zoom", project=pid, zoom=z["zoom"])
 tool("add_zoom", project=pid, **{"from": 2, "to": 2.8, "scale": 2.5, "x": 0.1, "y": 0.1})
+# Words on screen.
+words = lambda: timeline()["words_on_screen"]
+tool("add_text", project=pid, **{"from": 0, "to": 1.2, "text": "Made by *an agent*", "place": "title"})
+tool("add_text", bad=True, project=pid, **{"from": 0.5, "to": 2, "text": "On top of it"})
+tool("add_text", bad=True, project=pid, **{"from": 1.4, "to": 2, "text": "Nowhere", "place": "left"})
+assert [(w["text"], w["place"]) for w in words()] == [("Made by *an agent*", "title")], words()
+tool("delete_text", project=pid, id=words()[0]["id"])
+assert words() == []
+tool("mouse_to", bad=True, x=0.5, y=0.5)  # the app is not open
+tool("cut_waits", project=pid)
 tool("set_style", project=pid, aspect="9:16", framing="fill", background="midnight")
 png = base64.b64decode(tool("look", project=pid, seconds=2.4)["data"])
 assert png[:4] == b"\x89PNG" and int.from_bytes(png[16:20], "big") < int.from_bytes(png[20:24], "big"), "expected a tall picture"

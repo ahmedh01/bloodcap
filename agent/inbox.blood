@@ -19,7 +19,7 @@ pub struct Settings {
 
 @derive(std.Json)
 pub struct Ask {
-    /// `open`, `sources`, `record`, `pause`, `resume`, `stop`, `status` or `transcribe`.
+    /// `open`, `sources`, `record`, `pause`, `resume`, `stop`, `status`, `transcribe` or `mouse`.
     pub verb: str
     /// Folder of the project.
     pub dir: str = ""
@@ -30,10 +30,18 @@ pub struct Ask {
     pub system: Option<bool> = .None
     /// Timeline second to insert at; below zero appends.
     pub at: f64 = -1.0
+    /// For `record`: the agent leads the mouse. For `mouse`: where to, and whether to click.
+    pub led: bool = false
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub click: bool = false
 }
 
 @derive(std.Json)
-pub struct Answer { pub ok: bool, pub text: str, pub busy: bool = false }
+pub struct Answer { pub ok: bool, pub text: str, pub busy: bool = false
+    /// Seconds until what was asked for has happened.
+    pub wait: f64 = 0.0
+}
 
 pub fn agent_dir() -> str needs { std.sys.Env } { "${root_dir()}/.agent" }
 

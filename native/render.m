@@ -22,7 +22,7 @@ static CIColor *Hex(NSString *h, CGFloat a) {
 @interface BSPlan : NSObject {
 @public
   NSDictionary *json;
-  NSArray *clips, *captions;
+  NSArray *clips, *captions, *lines;
   NSData *table;
   size_t frames;
   CGSize size;
@@ -157,6 +157,55 @@ static CIImage *Caption(BSPlan *p, NSDictionary *cap, NSInteger active) {
   return img;
 }
 
+// Words with *these* in the accent colour. A title's first line is large, and what follows a | is small.
+static NSAttributedString *Styled(BSPlan *p, NSString *text, CGFloat pt, NSFontWeight weight, CGFloat alpha) {
+  NSFont *font = [NSFont systemFontOfSize:pt weight:weight];
+  font = [NSFont fontWithDescriptor:[font.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded] size:pt] ?: font;
+  NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new]; ps.alignment = NSTextAlignmentCenter;
+  unsigned hot = 0; [[NSScanner scannerWithString:p->json[@"accent"] ?: @"ff3b4e"] scanHexInt:&hot];
+  NSColor *accent = [NSColor colorWithSRGBRed:((hot >> 16) & 255) / 255.0 green:((hot >> 8) & 255) / 255.0 blue:(hot & 255) / 255.0 alpha:1];
+  NSMutableAttributedString *s = [NSMutableAttributedString new];
+  NSArray *parts = [text componentsSeparatedByString:@"*"];
+  for (NSUInteger i = 0; i < parts.count; i++) {
+    BOOL marked = i % 2 && parts.count % 2; // an odd star is just a star
+    NSString *part = parts.count % 2 || i == 0 ? parts[i] : [@"*" stringByAppendingString:parts[i]];
+    [s appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:@{NSFontAttributeName: font, NSParagraphStyleAttributeName: ps,
+      NSForegroundColorAttributeName: marked ? accent : [NSColor colorWithWhite:1 alpha:alpha]}]];
+  }
+  return s;
+}
+
+static CIImage *Words(BSPlan *p, NSDictionary *line, BOOL title) {
+  NSString *key = [NSString stringWithFormat:@"line %p", line];
+  CIImage *hit = [p->text objectForKey:key];
+  if (hit) return hit;
+  CGFloat unit = MIN(p->size.width, p->size.height), pt = unit * (title ? 0.1 : 0.054);
+  NSMutableAttributedString *s = [NSMutableAttributedString new];
+  if (title) {
+    NSArray *rows = [line[@"text"] componentsSeparatedByString:@"|"];
+    NSCharacterSet *sp = NSCharacterSet.whitespaceCharacterSet;
+    for (NSUInteger i = 0; i < rows.count; i++) {
+      if (i) [s appendAttributedString:Styled(p, @"\n", pt * 0.5, NSFontWeightMedium, 1)];
+      [s appendAttributedString:Styled(p, [rows[i] stringByTrimmingCharactersInSet:sp], i ? pt * 0.5 : pt, i ? NSFontWeightMedium : NSFontWeightHeavy, i ? 0.82 : 1)];
+    }
+  } else [s appendAttributedString:Styled(p, line[@"text"], pt, NSFontWeightBold, 1)];
+  CGFloat padX = title ? 0 : pt * 0.62, padY = title ? 0 : pt * 0.36;
+  CGRect b = [s boundingRectWithSize:NSMakeSize(p->size.width * 0.88 - padX * 2, 1e5) options:NSStringDrawingUsesLineFragmentOrigin];
+  CGSize box = CGSizeMake(ceil(b.size.width + padX * 2), ceil(b.size.height + padY * 2));
+  CIImage *img = Draw(box, ^(CGContextRef g) {
+    NSGraphicsContext *old = NSGraphicsContext.currentContext;
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:g flipped:NO];
+    if (!title) {
+      [[NSColor colorWithSRGBRed:0.07 green:0.015 blue:0.025 alpha:0.93] setFill];
+      [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, box.width, box.height) xRadius:pt * 0.5 yRadius:pt * 0.5] fill];
+    }
+    [s drawWithRect:NSMakeRect(padX, padY, ceil(b.size.width), b.size.height) options:NSStringDrawingUsesLineFragmentOrigin];
+    NSGraphicsContext.currentContext = old;
+  });
+  [p->text setObject:img forKey:key];
+  return img;
+}
+
 static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBufferRef cam) {
   CGSize S = p->size;
   CGFloat unit = MIN(S.width, S.height);
@@ -212,12 +261,30 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
     out = [Rounded(CGRectInset(r, -bw, -bw), rad + bw, [CIColor colorWithRed:1 green:1 blue:1 alpha:0.9]) imageByCompositingOverImage:out];
     out = [Masked(FitInto(ci, r), Rounded(r, rad, CIColor.whiteColor)) imageByCompositingOverImage:out];
   }
+  CGFloat low = 0; // how much of the bottom the words take, so captions go above them
+  double total = p->frames / TABLE_FPS;
+  for (NSDictionary *l in p->lines) {
+    double t0 = [l[@"t0"] doubleValue], t1 = [l[@"t1"] doubleValue];
+    if (t < t0 || t >= t1) continue;
+    // Nothing fades at the very start or end of the movie: its first picture is what people see before it plays.
+    double in = t0 < 0.05 ? 1 : MIN(1, (t - t0) / 0.28), gone = t1 > total - 0.05 ? 1 : MIN(1, (t1 - t) / 0.2);
+    in = 1 - pow(1 - in, 3);
+    CGFloat a = MIN(in, gone);
+    BOOL title = [l[@"place"] isEqualToString:@"title"], top = [l[@"place"] isEqualToString:@"top"];
+    CIImage *w = Words(p, l, title);
+    CGFloat ww = w.extent.size.width, wh = w.extent.size.height, edge = S.height * (S.height > S.width ? 0.1 : 0.045);
+    CGFloat y = title ? (S.height - wh) / 2 : top ? S.height - edge - wh : edge;
+    if (title) out = [Faded(p->background, a) imageByCompositingOverImage:out];
+    y += (1 - in) * unit * (top ? 0.03 : -0.03); // slides in from its edge
+    out = [Faded([w imageByApplyingTransform:CGAffineTransformMakeTranslation(round((S.width - ww) / 2), round(y))], a) imageByCompositingOverImage:out];
+    if (!title && !top) low = edge + wh;
+  }
   for (NSDictionary *cap in p->captions) {
     if (t < [cap[@"t0"] doubleValue] || t >= [cap[@"t1"] doubleValue]) continue;
     NSInteger active = -1; NSArray *w = cap[@"words"];
     for (NSUInteger i = 0; i < w.count; i++) if (t >= [w[i][@"t0"] doubleValue]) active = (NSInteger)i;
     CIImage *ci = Caption(p, cap, active);
-    CGFloat y = S.height * (S.height > S.width ? 0.17 : 0.06);
+    CGFloat y = MAX(S.height * (S.height > S.width ? 0.17 : 0.06), low ? low + unit * 0.02 : 0);
     out = [[ci imageByApplyingTransform:CGAffineTransformMakeTranslation(round((S.width - ci.extent.size.width) / 2), round(y))] imageByCompositingOverImage:out];
     break;
   }
@@ -267,7 +334,7 @@ static BSPlan *MakePlan(const uint8_t *json, size_t n, const float *fr, size_t c
   NSDictionary *j = BSJson(json, n);
   if (![j isKindOfClass:NSDictionary.class]) return nil;
   BSPlan *p = [BSPlan new];
-  p->json = j; p->clips = j[@"clips"] ?: @[]; p->captions = j[@"captions"] ?: @[];
+  p->json = j; p->clips = j[@"clips"] ?: @[]; p->captions = j[@"captions"] ?: @[]; p->lines = j[@"lines"] ?: @[];
   p->table = [NSData dataWithBytes:fr length:count * sizeof(float)];
   p->frames = count / BS_STRIDE;
   CGFloat w = [j[@"w"] doubleValue], h = [j[@"h"] doubleValue];
@@ -549,6 +616,49 @@ int32_t bs_still(const uint8_t *json, size_t n, const float *fr, size_t count, d
     }];
     dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
     return rc;
+  }
+}
+
+// Compared small and in grey, each picture against the last one that counted as new. A few pixels are not
+// enough: a blinking text cursor must not look like something happening.
+size_t bs_changes(const uint8_t *path, size_t n, double *out, size_t cap) {
+  @autoreleasepool {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:BSStr(path, n)] options:nil];
+    AVAssetTrack *v = [a tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    CGSize s = v.naturalSize;
+#pragma clang diagnostic pop
+    AVAssetReader *r = v && s.width >= 1 ? [AVAssetReader assetReaderWithAsset:a error:nil] : nil;
+    if (!r) return 0;
+    size_t w = 480, h = MAX(16, (size_t)(480 * s.height / s.width) / 2 * 2);
+    AVAssetReaderTrackOutput *o = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:v outputSettings:@{
+      (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange), (id)kCVPixelBufferWidthKey: @(w), (id)kCVPixelBufferHeightKey: @(h)}];
+    o.alwaysCopiesSampleData = NO;
+    [r addOutput:o];
+    if (![r startReading]) return 0;
+    NSMutableData *last = [NSMutableData dataWithLength:w * h];
+    uint8_t *was = last.mutableBytes;
+    size_t count = 0;
+    for (CMSampleBufferRef sb; (sb = [o copyNextSampleBuffer]);) {
+      CVPixelBufferRef px = CMSampleBufferGetImageBuffer(sb);
+      double t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
+      if (px && isfinite(t)) {
+        CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+        const uint8_t *now = CVPixelBufferGetBaseAddressOfPlane(px, 0);
+        size_t row = CVPixelBufferGetBytesPerRowOfPlane(px, 0), differ = 0;
+        size_t pw = MIN(w, CVPixelBufferGetWidthOfPlane(px, 0)), ph = MIN(h, CVPixelBufferGetHeightOfPlane(px, 0));
+        for (size_t y = 0; y < ph; y++) for (size_t x = 0; x < pw; x++) differ += abs((int)now[y * row + x] - was[y * w + x]) > 10;
+        if (count == 0 || differ >= 12) {
+          for (size_t y = 0; y < ph; y++) memcpy(was + y * w, now + y * row, pw);
+          if (count < cap) out[count] = t;
+          count++;
+        }
+        CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+      }
+      CFRelease(sb);
+    }
+    return count;
   }
 }
 

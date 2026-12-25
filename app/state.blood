@@ -36,6 +36,10 @@ pub enum Msg {
     // timeline
     Pick { clip: u64 }
     PickZoom { id: u64 }
+    PickLine { id: u64 }
+    AddLine
+    LineText { text: str }
+    LinePlace { place: str }
     Unpick
     Split
     Delete
@@ -49,6 +53,7 @@ pub enum Msg {
     AddZoom
     DragClip { id: u64, part: Part, stage: ui.DragKind, dx: f64, x: f64 }
     DragZoom { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
+    DragLine { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
     Scrub { stage: ui.DragKind, x: f64 }
     Closer { f: f64 }
     Look { edit: StyleEdit }
@@ -255,6 +260,8 @@ pub struct App {
     pub now_ns: u64 = 0
     pub clip: u64 = 0
     pub zoom: u64 = 0
+    /// The words on screen that are selected.
+    pub line: u64 = 0
     pub playhead: f64 = 0.0
     pub playing: bool = false
     pub has_frame: bool = false
@@ -308,6 +315,8 @@ pub struct App {
     /// Whether the main window is open. The app runs on in the menu bar without it.
     pub shown: bool = true
     pub quitting: bool = false
+    /// To film this app with a second copy of it: other recorders see its recording panel. `BLOODCAP_FILM=1`.
+    pub film: bool = false
 }
 
 pub fn App.new() -> App { App { p: Project { name: "" } } }
@@ -393,6 +402,7 @@ pub fn App.edit(mut a: App, key: str, f: |mut Project| -> () from { f } fails E)
 pub fn App.settle(mut a: App) {
     if a.p.clip_index(a.clip) is .None { a.clip = 0 }
     if a.p.find_zoom(a.zoom) is .None { a.zoom = 0 }
+    if a.p.find_line(a.line) is .None { a.line = 0 }
     a.playhead = std.num.clamp<f64>(a.playhead, 0.0, a.p.duration())
     a.word_a = .None
 }
@@ -437,22 +447,39 @@ priv fn drag_clip(mut p: Project, id: u64, part: Part, by: f64, t: f64) fails { 
     else { p.trim(id, c.start, std.num.max<f64>(c.end + move_by, c.start + MIN_CLIP))? }
 }
 
+/// Where something that lasts from `s` to `e` ends up when it, or one edge of it, is dragged by `by`.
+/// It stays between `floor` and `roof`.
+priv fn dragged(s: f64, e: f64, part: Part, by: f64, floor: f64, roof: f64) -> (f64, f64) {
+    let shortest: f64 = 0.3
+    match part {
+        .Left => (std.num.clamp<f64>(s + by, floor, e - shortest), e)
+        .Right => (s, std.num.clamp<f64>(e + by, s + shortest, roof))
+        .Body => {
+            let d = std.num.clamp<f64>(by, floor - s, roof - e)
+            (s + d, e + d)
+        }
+    }
+}
+
+/// Moves or resizes words by `by` take seconds, stopping at their neighbours.
+pub fn drag_line(mut p: Project, id: u64, part: Part, by: f64) {
+    let .Some((ti, i)) = p.find_line(id) else { return }
+    let floor: f64 = if i > 0 { p.takes[ti].lines[i - 1].end } else { 0.0 }
+    let roof: f64 = if i + 1 < p.takes[ti].lines.len() { p.takes[ti].lines[i + 1].start } else { p.takes[ti].duration }
+    let (s, e) = dragged(p.takes[ti].lines[i].start, p.takes[ti].lines[i].end, part, by, floor, roof)
+    p.takes[ti].lines[i].start = s
+    p.takes[ti].lines[i].end = e
+}
+
 /// Moves or resizes a zoom by `by` take seconds, stopping at its neighbours.
 pub fn drag_zoom(mut p: Project, id: u64, part: Part, by: f64) {
     let .Some((ti, zi)) = p.find_zoom(id) else { return }
     let z = p.takes[ti].zooms[zi]
     let floor: f64 = if zi > 0 { p.takes[ti].zooms[zi - 1].end } else { 0.0 }
     let roof: f64 = if zi + 1 < p.takes[ti].zooms.len() { p.takes[ti].zooms[zi + 1].start } else { p.takes[ti].duration }
-    let shortest: f64 = 0.3
-    match part {
-        .Left => p.takes[ti].zooms[zi].start = std.num.clamp<f64>(z.start + by, floor, z.end - shortest)
-        .Right => p.takes[ti].zooms[zi].end = std.num.clamp<f64>(z.end + by, z.start + shortest, roof)
-        .Body => {
-            let d = std.num.clamp<f64>(by, floor - z.start, roof - z.end)
-            p.takes[ti].zooms[zi].start = z.start + d
-            p.takes[ti].zooms[zi].end = z.end + d
-        }
-    }
+    let (s, e) = dragged(z.start, z.end, part, by, floor, roof)
+    p.takes[ti].zooms[zi].start = s
+    p.takes[ti].zooms[zi].end = e
 }
 
 priv fn set_style(mut s: Style, e: StyleEdit) {
@@ -489,6 +516,14 @@ pub fn App.word_range(a: App) -> Option<(f64, f64)> {
     let hi = std.num.max<u64>(first, a.word_b)
     if hi >= words.len() { return .None }
     .Some((words[lo].t0, words[hi].t1))
+}
+
+/// Selects a clip, a zoom or words, by id. The others are 0.
+priv fn App.select(mut a: App, clip: u64, zoom: u64, line: u64) {
+    a.clip = clip
+    a.zoom = zoom
+    a.line = line
+    a.panel = .Clip
 }
 
 priv fn App.go(mut a: App, t: f64) {
@@ -531,19 +566,21 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
                 a.rec = .Some(move r)
             }
         }
-        .Pick { clip } => { a.clip = clip; a.zoom = 0; a.panel = .Clip }
-        .PickZoom { id } => { a.zoom = id; a.clip = 0; a.panel = .Clip }
-        .Unpick => { a.clip = 0; a.zoom = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
+        .Pick { clip } => a.select(clip, 0, 0)
+        .PickZoom { id } => a.select(0, id, 0)
+        .PickLine { id } => a.select(0, 0, id)
+        .Unpick => { a.clip = 0; a.zoom = 0; a.line = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
         .Split => {
             let t = a.playhead
             a.edit("") { mut p => { let _ = p.split(t)? } }?
         }
         .Delete => {
             if a.word_a is .Some(_) { return a.apply(.CutWords)? }
-            let (clip, zoom) = (a.clip, a.zoom)
+            let (clip, zoom, line) = (a.clip, a.zoom, a.line)
             if zoom != 0 { a.edit("") { mut p => { p.remove_zoom(zoom)? } }? }
+            else if line != 0 { a.edit("") { mut p => { p.remove_line(line)? } }? }
             else if clip != 0 { a.edit("") { mut p => { p.remove(clip)? } }? }
-            else { a.tell("Select a clip or a zoom first.") }
+            else { a.tell("Select a clip, a zoom or words first.") }
         }
         .Duplicate => {
             let id = a.clip
@@ -575,13 +612,31 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
                 let take = p.clips[ix].take.clone()
                 made = p.add_zoom(take, src, src + 2.5, 1.8, .None)?
             }?
-            if made != 0 { a.zoom = made; a.clip = 0; a.panel = .Clip }
+            if made != 0 { a.select(0, made, 0) }
+        }
+        .AddLine => {
+            let t = a.playhead
+            let (made, here): (u64, u64) = (0, 0)
+            let end = t + 2.5
+            for l in a.p.shown_lines() {
+                if l.t0 <= t && t < l.t1 - 0.01 { here = l.id } else if l.t0 > t { end = std.num.min<f64>(end, l.t0) }
+            }
+            // Words are already showing here: open those instead.
+            if here != 0 { a.select(0, 0, here); return }
+            a.edit("") { mut p => { made = p.add_line(t, end, "Your words", "bottom")? } }?
+            if made != 0 { a.select(0, 0, made) }
+        }
+        .LineText { text } => {
+            let (id, t) = (a.line, text.clone())
+            a.edit("line text") { mut p => { if p.find_line(id) is .Some((ti, i)) { p.takes[ti].lines[i].text = t.clone() } } }?
+        }
+        .LinePlace { place } => {
+            let (id, s) = (a.line, place.clone())
+            a.edit("") { mut p => { if p.find_line(id) is .Some((ti, i)) { p.takes[ti].lines[i].place = s.clone() } } }?
         }
         .DragClip { id, part, stage, dx, x } => {
             let q = a.grab(stage, false)
-            a.clip = id
-            a.zoom = 0
-            a.panel = .Clip
+            a.select(id, 0, 0)
             // A click is not a move: wait for a few points of travel.
             let far = std.f64.abs(dx) > 4.0 || !(part is .Body)
             let t = (x - LANE_X) / a.pps() + a.left
@@ -592,10 +647,15 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         }
         .DragZoom { id, part, stage, dx } => {
             let q = a.grab(stage, false)
-            a.zoom = id
-            a.clip = 0
-            a.panel = .Clip
+            a.select(0, id, 0)
             if !(stage is .Cancel) { drag_zoom(mut q, id, part, dx / a.pps()) }
+            a.p = move q
+            if stage is .End || stage is .Cancel { a.finish_drag() }
+        }
+        .DragLine { id, part, stage, dx } => {
+            let q = a.grab(stage, false)
+            a.select(0, 0, id)
+            if !(stage is .Cancel) { drag_line(mut q, id, part, dx / a.pps()) }
             a.p = move q
             if stage is .End || stage is .Cancel { a.finish_drag() }
         }

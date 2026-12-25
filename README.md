@@ -37,6 +37,7 @@ Projects live in `~/Movies/BloodCap`.
 | Redo that | Said it wrong? Press the round arrow. The recording pauses and goes back to before your last sentence, or 10 seconds if it hears no speech. A card plays the last few seconds you kept and shows the screen as it was. Drag the bar under the picture to choose the exact spot. Put the screen back, resume and say it again; or go back further, or "Never mind" to keep everything. The recording keeps the part left out: one undo in the editor brings it back |
 | Reorder, trim | Drag a clip, or its edges |
 | Split, zoom, delete | S, Z, Backspace |
+| Put words on the screen | Text, or T. Type them in the Clip tab and choose bottom, top or a full title. Put \*stars\* around words to colour them. Drag the words on the timeline to move them, or an edge to change how long they show |
 | Play | Space |
 | Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |
 | Cut by word | Words tab: Transcribe, click the first and last word, Cut |
@@ -55,6 +56,10 @@ click and export it for reels". Agents use the same edits as the window; open pr
 undoes an agent's edit. Agents can record only while the app is open and "Let AI agents start and stop
 recordings" is on in the record sheet. It is off to begin with, and every recording starts with a countdown
 you can cancel. They can record part of a display by giving its position and size.
+
+An agent can also make a whole walkthrough: ask for one, and say which app or page it should show. It records with
+a mouse it moves itself, so yours stays free and out of the picture, then cuts the waits, zooms in and puts
+words on the screen.
 
 ## Code
 

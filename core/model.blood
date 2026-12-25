@@ -45,6 +45,7 @@ pub struct Take {
     pub audio_tracks: u64 = 0
     pub zooms: Vec<Zoom> = []
     pub words: Vec<Word> = []
+    pub lines: Vec<Line> = []
 }
 
 /// A stretch of a take placed on the timeline. Clips play in list order with no gaps.

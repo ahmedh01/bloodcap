@@ -22,6 +22,9 @@ void     bs_rec_cool(void);  // turn it off again if the recording never starts
 void     bs_rec_pause(void);
 void     bs_rec_resume(void);
 void     bs_rec_stop(void);
+// For a recording started with `led`: glides the drawn mouse to a spot, 0 to 1 from the picture's top left,
+// and clicks there. Returns the seconds that takes, -1 when there is no such recording, -2 while it is paused
+double   bs_rec_mouse(double x, double y, uint32_t click);
 size_t   bs_rec_status(uint8_t *out, size_t cap); // JSON {state, seconds, error, mic, heard, quiet, ...}
 
 // The microphone's loudest sound, 0 to 1, in each 0.05 s before recorded second `end`, oldest first
@@ -38,6 +41,7 @@ double   bs_beside_y(double w, double h);
 double   bs_beside_low(double w, double h); // the same, level with the panel's bottom
 
 // Media
+size_t   bs_changes(const uint8_t *path, size_t n, double *out, size_t cap); // the seconds at which the picture changed; returns how many
 size_t   bs_probe(const uint8_t *path, size_t n, uint8_t *out, size_t cap);
 
 // Preview player
