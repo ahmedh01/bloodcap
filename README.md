@@ -5,7 +5,19 @@ Capture now. Add more later.
 A screen recorder and editor for macOS, written in [Blood](https://blood-lang.org). Pause and resume a
 recording, and add another clip to the timeline whenever you like: at the end or right at the playhead.
 
+![The BloodCap editor: a preview, a timeline with three clips and their zooms, and the Look tab](docs/editor.png)
+
+BloodCap is at an early stage, and so is Blood. There is no ready-made download yet: you build it yourself.
+
 ## Build and open
+
+You need:
+
+- a Mac with Apple Silicon and macOS 15 or later
+- the Xcode command line tools: `xcode-select --install`
+- Blood 0.0.23: see [how to install Blood](https://github.com/anomalyco/blood#get-started)
+
+Then, in a copy of this repository:
 
 ```bash
 scripts/install.sh && open /Applications/BloodCap.app
@@ -13,11 +25,17 @@ scripts/install.sh && open /Applications/BloodCap.app
 
 To try a build without installing it, run `scripts/bundle.sh`, which makes `build/BloodCap.app`.
 
-Needs Blood 0.0.23 and the Xcode command line tools. macOS asks for Screen Recording the first time you
+macOS asks for Screen Recording the first time you
 record; turn it on, then quit and open BloodCap again. A rebuild signed ad hoc makes macOS ask again. To
 avoid that, set `SIGN_ID` to one of the names from `security find-identity -v -p codesigning`.
 
 Projects live in `~/Movies/BloodCap`.
+
+## Privacy
+
+BloodCap has no account and no analytics, and does not upload your recordings. Speech is turned into words on your
+Mac. If you connect an AI agent, it can read your projects, including their words and pictures of the video, and
+what it reads goes wherever that agent sends its data.
 
 ## Editing
 
@@ -68,12 +86,11 @@ words on the screen.
 - `agent/` the MCP server, and the inbox it uses to reach the open app.
 - `native/` the calls into ScreenCaptureKit, AVFoundation, Core Image and Speech.
 
-```bash
-blood test
-```
+## Contributing
 
-```bash
-scripts/check.sh
-```
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to run the tests and
+send a change. To report a security problem, see [SECURITY.md](SECURITY.md).
 
-The second one records, edits, plays and exports for real, using a made-up picture in place of the screen.
+## License
+
+[MIT](LICENSE)
