@@ -14,7 +14,7 @@ def rpc(method, params=None):
     assert m["id"] == n, m
     return m
 
-def tool(name, bad=False, **args):
+def tool(name, /, bad=False, **args):
     r = rpc("tools/call", {"name": name, "arguments": args})["result"]
     assert r["isError"] == bad, (name, r["content"])
     return r["content"][0]
@@ -67,6 +67,24 @@ tool("set_crop", bad=True, project=pid, clips="all", x=0, y=0, width=0.5, height
 assert crops()[0] == (0, 1), crops()
 tool("set_crop", project=pid)
 assert set(crops()) == {(0, 1)}, crops()
+# One video from two projects: it looks as it does there, and nothing there changes.
+other = os.path.join(sys.argv[2], pid, "project.json")
+was = open(other).read()
+both = "Both-Demos"
+tool("create_project", name="Both Demos")
+tool("add_from_project", project=both, from_project=pid)
+end = json.loads(tool("get_timeline", project=both)["text"])
+here = timeline()
+assert abs(end["seconds"] - here["seconds"]) < 0.01 and len(end["clips"]) == len(here["clips"]) and len(end["zooms"]) == len(here["zooms"])
+assert tool("look", project=both, seconds=2.4)["data"] == tool("look", project=pid, seconds=2.4)["data"]
+tool("add_from_project", project=both, from_project=pid, takes=["take-2"], at=0)
+end = json.loads(tool("get_timeline", project=both)["text"])
+assert end["clips"][0]["take"] == "take-3" and len(end["takes"]) == 3, end
+tool("add_from_project", bad=True, project=both, from_project=both)
+tool("add_from_project", bad=True, project=both, from_project="Nothing")
+tool("add_from_project", bad=True, project=both, from_project=pid, takes=["take-9"])
+assert len(os.listdir(os.path.join(sys.argv[2], both, "takes"))) == 3
+assert open(other).read() == was
 # Words on screen.
 words = lambda: timeline()["words_on_screen"]
 tool("add_text", project=pid, **{"from": 0, "to": 1.2, "text": "Made by *an agent*", "place": "title"})

@@ -176,6 +176,32 @@ pub fn Project.add_take(mut p: Project, move take: Take, at: Option<f64>) -> u64
     p.place(id, 0.0, end, at)?
 }
 
+/// A recording brought in from another project, and the id its files have here.
+pub struct Moved { pub was: str, pub now: str }
+
+/// Puts another project's clips on this timeline as they are edited there, with the zooms and words of
+/// their recordings. Only clips of the recordings in `moved` come; one that is on no clip there comes whole.
+/// `at` splits whatever is there; `.None` appends. Returns how many clips came.
+pub fn Project.bring(mut p: Project, from: Project, moved: Vec<Moved>, at: Option<f64>) -> u64 fails { EditError } {
+    let clips: Vec<Clip> = []
+    for c in from.clips { for m in moved { if c.take == m.was { clips.push(Clip { take: m.now.clone(), ..c.clone() }) } } }
+    for m in moved {
+        let t = from.takes[need_take(from, m.was)?].clone()
+        if p.take_index(m.now) is .Some(_) { fail EditError { message: "Take ${m.now} already exists." } }
+        if !from.uses(m.was) { clips.push(Clip { id: 0, take: m.now.clone(), start: 0.0, end: t.duration }) }
+        t.id = m.now.clone()
+        for i in 0..t.zooms.len() { t.zooms[i].id = p.fresh() }
+        for i in 0..t.lines.len() { t.lines[i].id = p.fresh() }
+        p.takes.push(move t)
+    }
+    let ix = match at {
+        .None => p.clips.len()
+        .Some(t) => p.open_gap(t)?
+    }
+    for i in 0..clips.len() { p.insert_clip(ix + i, Clip { id: p.fresh(), ..clips[i].clone() }) }
+    clips.len()
+}
+
 /// Whether anything on the timeline is cut from this take.
 pub fn Project.uses(p: Project, take: str) -> bool {
     for c in p.clips { if c.take == take { return true } }

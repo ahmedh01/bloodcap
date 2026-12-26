@@ -317,6 +317,34 @@ pub fn import_take(dir: str, p: Project, path: str) -> Take needs { Engine, std.
     Take { id, name: path[slash..].clone(), video: file, duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks }
 }
 
+/// Copies recordings of the project in `other` here and puts them on the timeline as they are edited there.
+/// Without `takes`, all that its video uses. Returns how many clips came.
+pub fn bring_project(dir: str, other: str, takes: Option<Vec<str>>, at: Option<f64>) -> u64 needs { std.sys.Fs, std.sys.Process } fails { EditError } {
+    if dir == other { fail EditError { message: "That is the same project. Use add_clip to show a recording again." } }
+    let p = load(dir)?
+    let from = load(other)?
+    let ids: Vec<str> = []
+    match takes {
+        .Some(some) => for id in some {
+            if from.take_index(id) is .None { fail EditError { message: "There is no take $id in ${from.name}." } }
+            if !ids.contains(id) { ids.push(id.clone()) }
+        }
+        .None => for t in from.takes { if from.uses(t.id) { ids.push(t.id.clone()) } }
+    }
+    if ids.len() == 0 { fail EditError { message: "${from.name} has nothing on its timeline." } }
+    let moved: Vec<Moved> = []
+    for id in ids {
+        let now = new_take_id(dir, p)
+        // The copy shares its space on the disk with the original until one of them changes.
+        let _: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", "-c", "-R", "$other/takes/$id", "$dir/takes/$now"]))
+        let t = from.takes[from.take_index(id) ?? 0].clone()
+        if !(std.sys.Fs.exists(media_path(dir, now, t.video)) ?? false) { fail EditError { message: "Could not copy the recording ${t.name}." } }
+        mark_filed(dir, now)
+        moved.push(Moved { was: id.clone(), now })
+    }
+    update(dir) { mut q => q.bring(from, moved, at)? }?
+}
+
 /// The seconds at which a movie's picture changed, for the first hour at 60 a second.
 priv fn picture_changes(path: str) -> Vec<f64> needs { Engine } {
     let b: Vec<f64> = []

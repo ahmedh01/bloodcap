@@ -94,6 +94,9 @@ An agent can also make a whole walkthrough: ask for one, and say which app or pa
 a mouse it moves itself, so yours stays free and out of the picture, then cuts the waits, zooms in and puts
 words on the screen.
 
+It can also make one video from several projects: "put the login demo at the start of the tour". The clips come with
+their zooms and words, and the other project stays as it is.
+
 ## Code
 
 - `core/` project model, motion maths, storage. Pure Blood, tested.
