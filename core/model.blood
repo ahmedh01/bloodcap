@@ -68,6 +68,8 @@ pub struct Clip {
     pub speed: f64 = 1.0
     pub volume: f64 = 1.0
     pub crop: Crop = Crop {}
+    /// Where the camera shows, if the recording has one: `corner`, `full` for nothing else, or `hidden`.
+    pub camera: str = "corner"
 }
 
 @derive(std.Json, Eq)
@@ -338,6 +340,25 @@ pub fn Project.set_crop(mut p: Project, ids: Vec<u64>, crop: Crop) fails { EditE
     if c.w > 0.995 && c.h > 0.995 { c = Crop {} }
     for id in ids { let _ = need_clip(p, id)? }
     for id in ids { p.clips[need_clip(p, id)?].crop = c }
+}
+
+pub fn valid_camera(s: str) -> bool { s == "corner" || s == "full" || s == "hidden" }
+
+pub fn Project.has_camera(p: Project, take: str) -> bool {
+    if p.take_index(take) is .Some(ti) { p.takes[ti].camera.len() > 0 } else { false }
+}
+
+/// Where the camera shows in these clips. Clips without one are left alone, but one must have it.
+pub fn Project.set_camera(mut p: Project, ids: Vec<u64>, camera: str) fails { EditError } {
+    if !valid_camera(camera) { fail EditError { message: "camera must be corner, full or hidden." } }
+    let some = false
+    for id in ids {
+        let ix = need_clip(p, id)?
+        if !p.has_camera(p.clips[ix].take) { continue }
+        p.clips[ix].camera = camera.clone()
+        some = true
+    }
+    if !some { fail EditError { message: "That recording has no camera." } }
 }
 
 /// Deletes timeline seconds `from..to` and closes the gap.

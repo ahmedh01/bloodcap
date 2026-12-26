@@ -330,15 +330,23 @@ priv fn side_clip(a: App, mut v: ui.View<Msg>) {
     if n > 0 {
         let c = a.p.clips[a.p.clip_index(ids[0]) ?? 0].clone()
         let (speeds, volumes, seconds): (bool, bool, f64) = (true, true, 0.0)
+        // The first clip with a camera, and whether the others show it in the same place.
+        let (camera, cameras): (str, bool) = ("", true)
         for x in a.p.clips { if ids.contains(x.id) {
             seconds += x.length()
             speeds = speeds && x.speed == c.speed
             volumes = volumes && x.volume == c.volume
+            if a.p.has_camera(x.take) { if camera.len() == 0 { camera = x.camera.clone() }; cameras = cameras && x.camera == camera }
         } }
         heading(mut v, "h", if n == 1 { "Clip ${(a.p.clip_index(ids[0]) ?? 0) + 1}" } else if all { "All $n clips" } else { "$n clips" })
         say(mut v, "len", if n == 1 { "Plays for ${clock(seconds)}" } else { "Play for ${clock(seconds)} together" }, 12.5, ui.FACE_REGULAR, BONE)
         dial(mut v, "speed", "Speed", if speeds { times(c.speed) } else { "Different" }, c.speed, 0.25, 4.0) { x => Msg.Speed { v: std.f64.round(x * 20.0) / 20.0 } }
         dial(mut v, "volume", "Volume", if volumes { percent(c.volume) } else { "Different" }, c.volume, 0.0, 2.0) { x => Msg.Volume { v: x } }
+        if camera.len() > 0 {
+            say(mut v, "camera", "Camera", 12.5, ui.FACE_REGULAR, BONE)
+            // Three is none of them.
+            choice(mut v, "face", ["Corner", "Full screen", "Hidden"], if !cameras { 3 } else if camera == "full" { 1 } else if camera == "hidden" { 2 } else { 0 }) { i => Msg.ClipCamera { place: if i == 1 { "full" } else if i == 2 { "hidden" } else { "corner" } } }
+        }
         press(mut v, "crop", "crop", if n > 1 || c.crop.whole() { "Crop" } else { "Change crop" }, true, .Fill, 32.0, .Quiet, .Crop)
         if n == 1 && !c.crop.whole() && crops_differ(a.p) { press(mut v, "every", "", "Use this crop on all clips", true, .Fill, 32.0, .Quiet, .CropAll) }
         if !all { press(mut v, "all", "", "Select all clips", true, .Fill, 32.0, .Quiet, .PickAll) }
@@ -532,6 +540,7 @@ priv fn draw_clips(a: App, mut v: ui.View<Msg>) {
                         v.col("words", ui.Box { w: .Fill, h: .Fill, gap: 3.0, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
                             v.decorative()
                             v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                if c.camera == "full" { v.system_symbol("face", "person.fill", 13.0, 11.0, 2u8, .Color { color: ink(BONE) }) }
                                 if !c.crop.whole() { v.system_symbol("cropped", "crop", 13.0, 11.0, 2u8, .Color { color: ink(BONE) }) }
                                 say(mut v, "name", if a.p.take_index(c.take) is .Some(ti) { a.p.takes[ti].name } else { c.take }, 12.5, ui.FACE_SEMIBOLD, BONE)
                             }

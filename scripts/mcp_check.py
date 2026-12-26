@@ -1,5 +1,5 @@
 """Drives `bloodcap mcp` like an agent would. Usage: mcp_check.py BINARY LIBRARY"""
-import base64, json, os, subprocess, sys
+import base64, json, os, shutil, subprocess, sys
 
 p = subprocess.Popen([sys.argv[1], "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                      env={**os.environ, "BLOODCAP_HOME": sys.argv[2]})
@@ -28,6 +28,20 @@ listed = rpc("tools/list")["result"]["tools"]
 for t in listed: assert set(t["inputSchema"]["required"]) <= set(t["inputSchema"]["properties"]), t["name"]
 pid = json.loads(tool("list_projects")["text"])[0]["project"]
 start = timeline()
+# The made-up recording has no camera, so another recording stands in for one.
+tool("set_clip", bad=True, project=pid, clip=start["clips"][0]["clip"], camera="full")
+home = os.path.join(sys.argv[2], pid)
+shutil.copy(os.path.join(home, "takes/take-2/screen.mov"), os.path.join(home, "takes/take-1/camera.mov"))
+raw = json.load(open(os.path.join(home, "project.json")))
+raw["takes"][0]["camera"] = "camera.mov"
+json.dump(raw, open(os.path.join(home, "project.json"), "w"))
+faces = []
+for where in ("corner", "full", "hidden"):
+    tool("set_clip", project=pid, clip=start["clips"][0]["clip"], camera=where)
+    assert timeline()["clips"][0]["camera"] == where
+    faces.append(tool("look", project=pid, seconds=1)["data"])
+assert len(set(faces)) == 3
+tool("set_clip", bad=True, project=pid, clip=start["clips"][0]["clip"], camera="left")
 tool("split_clip", project=pid, seconds=2)
 tool("cut_range", project=pid, **{"from": 3, "to": 4})
 t = timeline()

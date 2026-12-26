@@ -30,13 +30,13 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "move_clip", about: "Move a clip to another place in the play order.", props: "$P${num("clip", "Clip id")}${num("position", "New position, 0 is first")}", needed: "[\"project\",\"clip\",\"position\"]" }
         Tool { name: "trim_clip", about: "Set where a clip starts and ends inside its take.", props: "$P${num("clip", "Clip id")}${num("start", "Take seconds")}${num("end", "Take seconds")}", needed: "[\"project\",\"clip\",\"start\",\"end\"]" }
         Tool { name: "add_clip", about: "Place part of an existing take on the timeline again.", props: "$P${word("take", "Take id")}${num("start", "Take seconds")}${num("end", "Take seconds")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\",\"take\",\"start\",\"end\"]" }
-        Tool { name: "set_clip", about: "Change a clip's speed or volume.", props: "$P${num("clip", "Clip id")}${num("speed", "0.25 to 8")}${num("volume", "0 to 2")}", needed: "[\"project\",\"clip\"]" }
+        Tool { name: "set_clip", about: "Change a clip's speed or volume, or where its camera shows. To show only the camera for a while, split the clip there and set that part to full.", props: "$P${num("clip", "Clip id")}${num("speed", "0.25 to 8")}${num("volume", "0 to 2")}${word("camera", "corner (default), full for nothing but the camera, or hidden. Only for a take with has_camera")}", needed: "[\"project\",\"clip\"]" }
         Tool { name: "set_crop", about: "Show only part of the recording in a clip, enlarged to fit the frame. Give x, y, width and height as fractions of the whole recording; leave all four out to show everything again. Zooms work inside the crop.", props: "$P,\"clips\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"description\":\"Clip ids. Leave out for every clip\"}${num("x", "Left edge, 0 to 1")}${num("y", "Top edge, 0 to 1")}${num("width", "0.1 to 1")}${num("height", "0.1 to 1")}", needed: "[\"project\"]" }
         Tool { name: "import_video", about: "Copy a movie file into the project and add it to the timeline.", props: "$P${word("path", "Full path of the movie")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\",\"path\"]" }
         Tool { name: "add_zoom", about: "Zoom in for a stretch of time. It must stay inside one recording, but may run across cuts in it. Give x and y to hold on a spot; leave them out to follow the mouse. They are fractions of the whole recording, also when the clip is cropped.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${num("scale", "1.1 to 5, default 1.8")}${num("x", "0 is the left edge of the picture, 1 the right")}${num("y", "0 is the top, 1 the bottom")}", needed: "[\"project\",\"from\",\"to\"]" }
         Tool { name: "delete_zoom", about: "Remove one zoom.", props: "$P${num("zoom", "Zoom id")}", needed: "[\"project\",\"zoom\"]" }
         Tool { name: "auto_zoom", about: "Replace all zooms with ones placed where the user clicked.", props: "$P${num("scale", "1.1 to 5, default 1.8")}", needed: "[\"project\"]" }
-        Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}${flag("keys", "Show the shortcuts and special keys that were pressed, if the recording has them")}${num("keys_size", "0.025 to 0.12")}${word("keys_place", "top-left, top, top-right, bottom-left, bottom or bottom-right")}", needed: "[\"project\"]" }
+        Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera in its corner")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}${flag("keys", "Show the shortcuts and special keys that were pressed, if the recording has them")}${num("keys_size", "0.025 to 0.12")}${word("keys_place", "top-left, top, top-right, bottom-left, bottom or bottom-right")}", needed: "[\"project\"]" }
         Tool { name: "add_text", about: "Show words on screen for a stretch of time, inside one recording. Put *stars* around words to colour them. Words slide in, so leave them up for at least 2 seconds.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${word("text", "Short: it should fit on one line. In a title, | starts a smaller second line")}${word("place", "bottom (default), top, or title for a full card that covers the picture")}", needed: "[\"project\",\"from\",\"to\",\"text\"]" }
         Tool { name: "delete_text", about: "Remove words from the screen.", props: "$P${num("id", "From words_on_screen in get_timeline")}", needed: "[\"project\",\"id\"]" }
         Tool { name: "cut_waits", about: "Cut the stretches where nothing on the screen changes and the mouse rests, such as the time an agent spends thinking. Do this before adding zooms and words.", props: "$P${num("keep", "Seconds of each still stretch to leave in. Default 0.7")}", needed: "[\"project\"]" }
@@ -102,7 +102,7 @@ priv fn project_arg(a: std.json.Cursor) -> str needs { std.sys.Fs, std.sys.Env }
 // ---- reading ----
 
 @derive(std.Json)
-priv struct ClipView { clip: u64, take: str, from: f64, to: f64, take_start: f64, take_end: f64, speed: f64, volume: f64, crop: Crop }
+priv struct ClipView { clip: u64, take: str, from: f64, to: f64, take_start: f64, take_end: f64, speed: f64, volume: f64, crop: Crop, camera: str }
 @derive(std.Json)
 priv struct ZoomView { zoom: u64, from: f64, to: f64, scale: f64, follows_pointer: bool, x: f64, y: f64 }
 @derive(std.Json)
@@ -120,7 +120,7 @@ pub fn timeline_json(p: Project) -> str {
     let at: f64 = 0.0
     for c in p.clips {
         let end = at + c.length()
-        clips.push(ClipView { clip: c.id, take: c.take.clone(), from: round3(at), to: round3(end), take_start: round3(c.start), take_end: round3(c.end), speed: c.speed, volume: c.volume, crop: c.crop })
+        clips.push(ClipView { clip: c.id, take: c.take.clone(), from: round3(at), to: round3(end), take_start: round3(c.start), take_end: round3(c.end), speed: c.speed, volume: c.volume, crop: c.crop, camera: if p.has_camera(c.take) { c.camera.clone() } else { "" } })
         if p.take_index(c.take) is .Some(ti) {
             for z in p.takes[ti].zooms {
                 let s = std.num.max<f64>(z.start, c.start)
@@ -304,9 +304,11 @@ pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.
         let id = need_id(a, "clip")?
         let speed = opt_num(a, "speed")?
         let volume = opt_num(a, "volume")?
+        let camera = opt_text(a, "camera")?
         update(dir) { mut p =>
             if speed is .Some(x) { p.set_speed(id, x)? }
             if volume is .Some(x) { p.set_volume(id, x)? }
+            if camera is .Some(x) { p.set_camera([id], x)? }
         }?
         return after(dir, "Changed.")?
     }

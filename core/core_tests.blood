@@ -528,3 +528,32 @@ test "a cut between two crops is instant, and clicks that are cropped out make n
     let m = motion_table(p, [move s])
     assert m[179 * STRIDE + 6] == 1.0 && m[181 * STRIDE + 6] == 0.0 && p.clips[0].id == id
 }
+
+test "the camera grows out of its corner where the recording plays on, and is simply there after a cut" {
+    let p = two_takes()?
+    p.takes[0].camera = "camera.mov"
+    p.style.camera = true
+    let first = p.clips[0].id
+    let at = p.clips[0].length() * 0.5
+    let right = p.split(at)?
+    p.set_camera([right], "full")?
+    let m = motion_table(p, [[], []])
+    let f = (at * 60.0).to_u64()
+    assert m[(f - 2) * STRIDE + 10] == 0.0 && m[(f - 2) * STRIDE + 11] == 1.0
+    let mid = m[(f + 8) * STRIDE + 10]
+    assert mid > 0.2 && mid < 0.95
+    assert m[(f + 90) * STRIDE + 10] == 1.0
+    // The next clip has no camera, and comes after a cut.
+    let after = ((p.clip_start(2) + 0.1) * 60.0).to_u64()
+    assert m[after * STRIDE + 10] == 0.0 && m[after * STRIDE + 11] == 0.0
+    // Turned off for the video, it still shows where it fills the frame, and does not grow out of nothing.
+    p.style.camera = false
+    let n = motion_table(p, [[], []])
+    assert n[(f - 2) * STRIDE + 11] == 0.0 && n[(f + 8) * STRIDE + 10] == 1.0 && n[(f + 90) * STRIDE + 11] == 1.0
+    p.style.camera = true
+    p.set_camera([first, right], "hidden")?
+    assert motion_table(p, [[], []])[(f + 90) * STRIDE + 11] == 0.0
+    let was = p.clone()
+    let bad = try { p.set_camera([p.clips[2].id], "full")?; "" } catch { e => e.message.clone() }
+    assert bad.len() > 0 && p == was
+}

@@ -7,7 +7,7 @@
 #import <Speech/Speech.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-enum { F_X, F_Y, F_W, F_H, F_CX, F_CY, F_CALPHA, F_CLICK, F_ZOOM, F_CLIP, BS_STRIDE };
+enum { F_X, F_Y, F_W, F_H, F_CX, F_CY, F_CALPHA, F_CLICK, F_ZOOM, F_CLIP, F_FULL, F_CAM, BS_STRIDE };
 #define TABLE_FPS 60.0
 
 static CGColorSpaceRef SRGB(void) { static CGColorSpaceRef c; static dispatch_once_t o; dispatch_once(&o, ^{ c = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); }); return c; }
@@ -242,7 +242,9 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
   CGRect visible = card;
   NSArray *cl = clip[@"clip"]; // "fill" framing: the picture is larger than its window
   if (cl.count == 4) { visible = flip([cl[0] doubleValue], [cl[1] doubleValue], [cl[2] doubleValue], [cl[3] doubleValue]); radius = [p->json[@"radius"] doubleValue] * unit; }
-  if (screen) {
+  CGFloat full = cam && [clip[@"camera"] length] ? f[F_FULL] : 0, seen = cam && [clip[@"camera"] length] ? f[F_CAM] : 0; // how far the camera has grown, and how visible it is
+  BOOL alone = full >= 1 && seen >= 1; // it covers everything else
+  if (screen && !alone) {
     CGFloat shadow = [p->json[@"shadow"] doubleValue];
     if (shadow > 0.01) {
       CGFloat blur = unit * 0.035;
@@ -262,7 +264,7 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
     if (radius > 0.5) img = Masked(img, Rounded(visible, radius, CIColor.whiteColor));
     out = [img imageByCompositingOverImage:out];
   }
-  if (f[F_CALPHA] > 0.01) {
+  if (f[F_CALPHA] > 0.01 && !alone) {
     CGFloat px = f[F_CX] * S.width, py = S.height - f[F_CY] * S.height;
     CGFloat h = unit * 0.045 * [p->json[@"cursor"] doubleValue] * sqrt(zoom); // grows gently as the shot tightens
     if (f[F_CLICK] > 0.01) {
@@ -276,20 +278,25 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
   }
   CGRect taken[3]; int took = 0; BOOL covered = NO; // where the camera, words and captions are, for the keys to keep clear of
   NSDictionary *cj = p->json[@"camera"];
-  if (cam && [cj[@"show"] boolValue] && [clip[@"camera"] length]) {
+  if (seen > 0) {
     CIImage *ci = [CIImage imageWithCVPixelBuffer:cam];
     CGFloat side = unit * [cj[@"size"] doubleValue], m = unit * 0.045;
     NSInteger corner = [cj[@"corner"] integerValue]; // 0 bottom right, 1 bottom left, 2 top right, 3 top left
     CGRect r = CGRectMake(corner % 2 ? m : S.width - m - side, corner >= 2 ? S.height - m - side : m, side, side);
-    taken[took++] = r;
-    CGRect e = ci.extent; CGFloat q = MIN(e.size.width, e.size.height);
-    ci = [ci imageByCroppingToRect:CGRectMake((e.size.width - q) / 2, (e.size.height - q) / 2, q, q)];
+    if (full < 0.5) taken[took++] = r;
+    r = CGRectMake(r.origin.x * (1 - full), r.origin.y * (1 - full), side + (S.width - side) * full, side + (S.height - side) * full);
+    CGRect e = ci.extent; CGFloat q = MIN(e.size.width / r.size.width, e.size.height / r.size.height), w = r.size.width * q, h = r.size.height * q;
+    ci = [ci imageByCroppingToRect:CGRectMake((e.size.width - w) / 2, (e.size.height - h) / 2, w, h)];
     ci = [ci imageByApplyingTransform:CGAffineTransformMake(-1, 0, 0, 1, e.size.width, 0)]; // mirrored, as people expect to see themselves
-    CGFloat rad = [cj[@"round"] boolValue] ? side / 2 : side * 0.2, bw = MAX(1, side * 0.018);
-    CIImage *sh = [Rounded(CGRectOffset(r, 0, -unit * 0.008), rad, [CIColor colorWithRed:0 green:0 blue:0 alpha:0.5]) imageByApplyingGaussianBlurWithSigma:unit * 0.016];
-    out = [[sh imageByCroppingToRect:canvas] imageByCompositingOverImage:out];
-    out = [Rounded(CGRectInset(r, -bw, -bw), rad + bw, [CIColor colorWithRed:1 green:1 blue:1 alpha:0.9]) imageByCompositingOverImage:out];
-    out = [Masked(FitInto(ci, r), Rounded(r, rad, CIColor.whiteColor)) imageByCompositingOverImage:out];
+    ci = [FitInto(ci, r) imageByCroppingToRect:canvas];
+    if (alone) out = ci;
+    else {
+      CGFloat now = MIN(r.size.width, r.size.height), rad = ([cj[@"round"] boolValue] ? now / 2 : now * 0.2) * (1 - full), bw = MAX(1, side * 0.018) * (1 - full);
+      CIImage *sh = [Rounded(CGRectOffset(r, 0, -unit * 0.008), rad, [CIColor colorWithRed:0 green:0 blue:0 alpha:0.5]) imageByApplyingGaussianBlurWithSigma:unit * 0.016];
+      CIImage *all = [Rounded(CGRectInset(r, -bw, -bw), rad + bw, [CIColor colorWithRed:1 green:1 blue:1 alpha:0.9]) imageByCompositingOverImage:[sh imageByCroppingToRect:canvas]];
+      all = [Masked(ci, Rounded(r, rad, CIColor.whiteColor)) imageByCompositingOverImage:all];
+      out = [Faded(all, seen) imageByCompositingOverImage:out];
+    }
   }
   CGFloat low = 0; // how much of the bottom the words take, so captions go above them
   double total = p->frames / TABLE_FPS;

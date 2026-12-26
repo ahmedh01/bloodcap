@@ -54,6 +54,8 @@ pub enum Msg {
     Redo
     Speed { v: f64 }
     Volume { v: f64 }
+    /// Where the camera shows in the selected clips.
+    ClipCamera { place: str }
     ZoomScale { v: f64 }
     ZoomFollow
     /// Draw the area a zoom goes to. The loop knows where the mouse is, so it opens the box.
@@ -504,7 +506,7 @@ pub fn App.on_screen(a: App) -> Project {
     if a.framer is .Some(f) {
         q.style = Style { aspect: "16:9", background: 7, padding: BOX_PAD, radius: 0.0, shadow: 0.0, camera: false, captions: false, keys: false, cursor: q.style.cursor }
         for i in 0..q.takes.len() { q.takes[i].zooms = []; q.takes[i].lines = [] }
-        for i in 0..q.clips.len() { q.clips[i].crop = f.area }
+        for i in 0..q.clips.len() { q.clips[i].crop = f.area; q.clips[i].camera = "hidden" }
     }
     q
 }
@@ -845,6 +847,13 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .Volume { v } => {
             let ids = a.need_chosen()?
             a.edit("volume ${ids[0]} ${ids.len()}") { mut p => { for id in ids { p.set_volume(id, v)? } } }?
+        }
+        .ClipCamera { place } => {
+            let (ids, to) = (a.need_chosen()?, place.clone())
+            a.edit("") { mut p => { p.set_camera(ids, to)? } }?
+            // Show what changed, past the moment in which the camera moves there.
+            let here = if a.p.locate(a.playhead) is .Some((i, _)) { ids.contains(a.p.clips[i].id) } else { false }
+            if !here { if a.p.clip_index(ids[0]) is .Some(ix) { a.go(a.p.clip_start(ix) + std.num.min<f64>(1.0, a.p.clips[ix].length() * 0.5)) } }
         }
         .ZoomScale { v } => { let id = a.zoom; a.edit("zoom scale") { mut p => { p.set_zoom_scale(id, v)? } }? }
         .ZoomFollow => {

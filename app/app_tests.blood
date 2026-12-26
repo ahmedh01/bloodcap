@@ -442,3 +442,21 @@ test "an update waits for a quiet moment" {
     a.toast = ""
     assert a.restful()
 }
+
+test "choosing where the camera shows goes to the clip, and is one undo step for all of them" {
+    let a = an_app()?
+    a.on(.Pick { clip: a.p.clips[1].id })
+    a.on(.ClipCamera { place: "full" })
+    assert a.toast.len() > 0 && a.undo.len() == 0 // no camera
+    for i in 0..a.p.takes.len() { a.p.takes[i].camera = "camera.mov" }
+    a.on(.PickMore { clip: a.p.clips[0].id, range: false })
+    a.on(.Pick { clip: a.p.clips[1].id })
+    a.on(.ClipCamera { place: "full" })
+    assert a.p.clips[1].camera == "full" && a.p.clips[0].camera == "corner"
+    assert a.p.locate(a.playhead) is .Some((1, _))
+    a.on(.PickAll)
+    a.on(.ClipCamera { place: "hidden" })
+    assert a.p.clips[0].camera == "hidden" && a.p.clips[1].camera == "hidden" && a.undo.len() == 2
+    a.on(.Undo)
+    assert a.p.clips[1].camera == "full" && a.p.clips[0].camera == "corner"
+}

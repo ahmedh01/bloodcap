@@ -4,7 +4,7 @@ namespace studio
 
 pub const FPS: u64 = 60
 /// Numbers per frame. `native/render.m` reads the same order.
-pub const STRIDE: u64 = 10
+pub const STRIDE: u64 = 12
 pub const ACCENT: str = "ff3b4e"
 
 /// How quickly the shot moves in and out, how quickly it chases the pointer, and how quickly the
@@ -19,6 +19,8 @@ priv const REACH: f64 = 0.75
 /// The pointer spring trails by about this long, so read that far ahead.
 priv const POINTER_LEAD: f64 = 0.08
 priv const CLICK_FADE: f64 = 0.45
+/// How quickly the camera grows out of its corner to fill the frame, and goes back.
+priv const CAMERA_RATE: f64 = 11.0
 
 @derive(Copy, Eq)
 pub struct Sample { pub t: f64, pub x: f64, pub y: f64, pub down: bool }
@@ -218,6 +220,8 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
     let fy = Spring { x: 0.5 }
     let px = Spring { x: 0.5 }
     let py = Spring { x: 0.5 }
+    let full = Spring { x: 0.0 }
+    let seen = Spring { x: 0.0 }
     let ix: u64 = 0
     let clip_at: f64 = 0.0
     let fresh = true
@@ -254,7 +258,14 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
         let sh = p.takes[ti].height.to_f64() * k.h
         let tx = std.num.clamp<f64>(want_x, 0.0, 1.0)
         let ty = std.num.clamp<f64>(want_y, 0.0, 1.0)
+        let filmed = p.takes[ti].camera.len() > 0
+        let want_full = if filmed && c.camera == "full" { 1.0 } else { 0.0 }
+        let want_seen = if filmed && (c.camera == "full" || (c.camera == "corner" && p.style.camera)) { 1.0 } else { 0.0 }
+        // A camera that is not in its corner has nothing to grow out of, so it fades in where it goes.
+        let from_corner = p.style.camera
         if fresh {
+            full = Spring { x: want_full }
+            seen = Spring { x: want_seen }
             zoom = Spring { x: want_zoom }
             fx = Spring { x: tx }
             fy = Spring { x: ty }
@@ -264,6 +275,8 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
             held_y = false
             fresh = false
         } else {
+            if from_corner { full.step(want_full, CAMERA_RATE, dt) } else { full = Spring { x: if want_full == 1.0 || seen.x > 0.01 { 1.0 } else { 0.0 } } }
+            seen.step(want_seen, CAMERA_RATE, dt)
             zoom.step(want_zoom, ZOOM_RATE, dt)
             // With the whole picture in view the focus is invisible, so let it catch up fast.
             let idle = !fill && zoom.x < 1.02
@@ -293,9 +306,14 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
         out.push(if has { click_glow(track, src).to_f32() } else { 0.0 })
         out.push(zoom.x.to_f32())
         out.push(ix.to_f32())
+        out.push(settled(full.x))
+        out.push(settled(seen.x))
     }
     out
 }
+
+/// A spring only ever comes close to where it goes. The last bit is not worth drawing two pictures for.
+priv fn settled(x: f64) -> f32 { if x > 0.998 { 1.0 } else if x < 0.002 { 0.0 } else { x.to_f32() } }
 
 /// 1 the instant the button goes down, fading to 0.
 priv fn click_glow(s: Vec<Sample>, t: f64) -> f64 {
@@ -325,7 +343,7 @@ pub struct PlanCaption { pub t0: f64, pub t1: f64, pub words: Vec<PlanWord> }
 pub struct PlanLine { pub t0: f64, pub t1: f64, pub text: str, pub place: str }
 
 @derive(std.Json)
-pub struct PlanCamera { pub show: bool, pub round: bool, pub corner: u64, pub size: f64 }
+pub struct PlanCamera { pub round: bool, pub corner: u64, pub size: f64 }
 
 @derive(std.Json)
 pub struct Plan {
@@ -413,7 +431,7 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
     Plan {
         w, h, fps, accent: ACCENT, background: looks[look].colors.clone()
         radius: p.style.radius, shadow: p.style.shadow, cursor: p.style.cursor, captionSize: p.style.caption_size
-        camera: PlanCamera { show: p.style.camera, round: p.style.camera_round, corner: p.style.camera_corner, size: p.style.camera_size }
+        camera: PlanCamera { round: p.style.camera_round, corner: p.style.camera_corner, size: p.style.camera_size }
         clips: move clips, lines: move lines
         keys: if p.style.keys { p.shown_keys() } else { [] }, keysSize: p.style.keys_size
         captions: if p.style.captions { phrases(p.transcript(), if tall { 3 } else { 6 }, if tall { 18 } else { 36 }) } else { [] }

@@ -300,12 +300,14 @@ static const double LOUD_STEP = 0.05;
   AVCaptureDeviceInput *in = dev ? [AVCaptureDeviceInput deviceInputWithDevice:dev error:nil] : nil;
   if (!in) return;
   AVCaptureSession *s = [AVCaptureSession new];
-  if ([s canSetSessionPreset:AVCaptureSessionPreset1280x720]) s.sessionPreset = AVCaptureSessionPreset1280x720;
   AVCaptureVideoDataOutput *o = [AVCaptureVideoDataOutput new];
   o.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
   [o setSampleBufferDelegate:self queue:_q];
   if (![s canAddInput:in] || ![s canAddOutput:o]) return;
   [s addInput:in]; [s addOutput:o];
+  // Sharp enough to fill the video. What a camera can do is known once it is in the session.
+  for (AVCaptureSessionPreset z in @[AVCaptureSessionPreset1920x1080, AVCaptureSessionPreset1280x720])
+    if ([s canSetSessionPreset:z]) { s.sessionPreset = z; break; }
   _camSession = s; _camFrames = 0;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [s startRunning]; });
 }
