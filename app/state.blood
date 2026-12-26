@@ -39,6 +39,9 @@ pub enum Msg {
     // timeline
     Pick { clip: u64 }
     PickZoom { id: u64 }
+    /// Add a clip to the selection or take it out, or select everything from the first one to it.
+    PickMore { clip: u64, range: bool }
+    PickAll
     PickLine { id: u64 }
     AddLine
     LineText { text: str }
@@ -53,6 +56,17 @@ pub enum Msg {
     Volume { v: f64 }
     ZoomScale { v: f64 }
     ZoomFollow
+    /// Draw the area a zoom goes to. The loop knows where the mouse is, so it opens the box.
+    AimZoom
+    /// Crop the selected clips. The box is dragged by `hx`, `hy`: -1 is the left or top edge, 1 the
+    /// other one, and 0, 0 all of it. `dx` and `dy` are parts of the picture shown.
+    Crop
+    CropAll
+    DragBox { hx: i64, hy: i64, stage: ui.DragKind, dx: f64, dy: f64 }
+    BoxLock { on: bool }
+    BoxWhole
+    BoxDone
+    BoxDrop
     AddZoom
     DragClip { id: u64, part: Part, stage: ui.DragKind, dx: f64, x: f64 }
     DragZoom { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
@@ -255,6 +269,40 @@ pub fn Recording.pressed(r: Recording, key: u32) -> Option<Msg> {
     }
 }
 
+/// A box being drawn on the preview: the crop of `clips`, or the area `zoom` goes to.
+pub struct Framer {
+    pub zoom: u64 = 0
+    pub clips: Vec<u64> = []
+    /// The part of the whole picture that is shown, and that the box must stay in.
+    pub area: Crop = Crop {}
+    pub spot: Crop = Crop {}
+    /// The box when the drag began.
+    pub from: Crop = Crop {}
+    /// Width over height the box keeps, in parts of the picture, or 0 for any.
+    pub ratio: f64 = 0.0
+}
+
+/// The box after an edge, a corner or all of it is dragged.
+pub fn reshaped(s: Crop, area: Crop, hx: i64, hy: i64, dx: f64, dy: f64, ratio: f64, least: f64, most: f64) -> Crop {
+    if hx == 0 && hy == 0 { return Crop { x: s.x + dx, y: s.y + dy, ..s }.inside(area) }
+    let (right, low) = (area.x + area.w, area.y + area.h)
+    let (l, t, r, b) = (s.x, s.y, s.x + s.w, s.y + s.h)
+    if ratio == 0.0 {
+        if hx < 0 { l = std.num.clamp<f64>(l + dx, area.x, r - least) }
+        if hx > 0 { r = std.num.clamp<f64>(r + dx, l + least, right) }
+        if hy < 0 { t = std.num.clamp<f64>(t + dy, area.y, b - least) }
+        if hy > 0 { b = std.num.clamp<f64>(b + dy, t + least, low) }
+        return Crop { x: l, y: t, w: r - l, h: b - t }
+    }
+    // The opposite edge stays where it is, and the shape decides the other side.
+    let want = if hx != 0 { s.w + dx * hx.to_f64() } else { (s.h + dy * hy.to_f64()) * ratio }
+    let room = std.num.min<f64>(if hx < 0 { r - area.x } else { right - l }, (if hy < 0 { b - area.y } else { low - t }) * ratio)
+    let top = std.num.min<f64>(room, most)
+    let w = std.num.clamp<f64>(want, std.num.min<f64>(least * std.num.max<f64>(ratio, 1.0), top), top)
+    let h = w / ratio
+    Crop { x: if hx < 0 { r - w } else { l }, y: if hy < 0 { b - h } else { t }, w, h }
+}
+
 pub struct App {
     pub cards: Vec<Card> = []
     pub dir: str = ""
@@ -266,6 +314,9 @@ pub struct App {
     pub last_edit_ns: u64 = 0
     pub now_ns: u64 = 0
     pub clip: u64 = 0
+    /// Other selected clips, next to `clip`.
+    pub more: Vec<u64> = []
+    pub framer: Option<Framer> = .None
     pub zoom: u64 = 0
     /// The words on screen that are selected.
     pub line: u64 = 0
@@ -410,11 +461,100 @@ pub fn App.edit(mut a: App, key: str, f: |mut Project| -> () from { f } fails E)
 
 /// Drops selections that no longer exist and keeps the playhead on the timeline.
 pub fn App.settle(mut a: App) {
-    if a.p.clip_index(a.clip) is .None { a.clip = 0 }
+    let kept: Vec<u64> = []
+    for id in a.more { if a.p.clip_index(id) is .Some(_) { kept.push(id) } }
+    if a.p.clip_index(a.clip) is .None { a.clip = if kept.len() > 0 { kept[0] } else { 0 } }
+    a.more = []
+    for id in kept { if id != a.clip { a.more.push(id) } }
+    if a.framer is .Some(f) {
+        let gone = f.zoom != 0 && a.p.find_zoom(f.zoom) is .None
+        for id in f.clips { if a.p.clip_index(id) is .None { gone = true } }
+        if gone { a.close_box() }
+    }
     if a.p.find_zoom(a.zoom) is .None { a.zoom = 0 }
     if a.p.find_line(a.line) is .None { a.line = 0 }
     a.playhead = std.num.clamp<f64>(a.playhead, 0.0, a.p.duration())
     a.word_a = .None
+}
+
+// ---- cropping, and aiming a zoom ----
+
+/// The selected clips in play order.
+pub fn App.chosen(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in a.p.clips { if c.id == a.clip || a.more.contains(c.id) { out.push(c.id) } }
+    out
+}
+
+pub fn App.close_box(mut a: App) {
+    if a.framer is .Some(_) { a.framer = .None; a.stale = true }
+}
+
+/// What the player shows: the edit, or while a box is drawn, the plain picture behind it.
+pub fn App.on_screen(a: App) -> Project {
+    let q = a.p.clone()
+    if a.framer is .Some(f) {
+        q.style = Style { aspect: "16:9", background: 7, padding: BOX_PAD, radius: 0.0, shadow: 0.0, camera: false, captions: false, keys: false, cursor: q.style.cursor }
+        for i in 0..q.takes.len() { q.takes[i].zooms = []; q.takes[i].lines = [] }
+        for i in 0..q.clips.len() { q.clips[i].crop = f.area }
+    }
+    q
+}
+
+/// Room around the picture while a box is drawn on it.
+pub const BOX_PAD: f64 = 0.03
+
+/// Where the picture is while a box is drawn on it, as parts of the preview.
+pub fn App.box_frame(a: App, f: Framer) -> Rect {
+    let whole = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    let .Some((ix, _)) = a.p.locate(a.playhead) else { return whole }
+    let .Some(ti) = a.p.take_index(a.p.clips[ix].take) else { return whole }
+    let r = frame_picture(a.p.takes[ti].width.to_f64() * f.area.w, a.p.takes[ti].height.to_f64() * f.area.h, stage(1920.0, 1080.0, BOX_PAD), false, 1.0, 0.5, 0.5)
+    Rect { x: r.x / 1920.0, y: r.y / 1080.0, w: r.w / 1920.0, h: r.h / 1080.0 }
+}
+
+/// The video's shape, as width over height in parts of the selected clip's picture.
+priv fn App.video_ratio(a: App) -> f64 {
+    let (cw, ch) = canvas_size(a.p.style.aspect, 1080)
+    let shape = cw.to_f64() / ch.to_f64()
+    if a.p.clip_index(a.clip) is .Some(ix) { if a.p.take_index(a.p.clips[ix].take) is .Some(ti) {
+        return shape * a.p.takes[ti].height.to_f64() / a.p.takes[ti].width.to_f64()
+    } }
+    shape
+}
+
+/// Finds a clip that shows this zoom, moves the playhead into it and gives the clip's place and take.
+pub fn App.go_to_zoom(mut a: App, id: u64) -> Option<(u64, u64)> {
+    let .Some((ti, zi)) = a.p.find_zoom(id) else { return .None }
+    let z = a.p.takes[ti].zooms[zi]
+    let take = a.p.takes[ti].id.clone()
+    if a.p.locate(a.playhead) is .Some((ix, src)) { if a.p.clips[ix].take == take && src >= z.start && src < z.end { return .Some((ix, ti)) } }
+    for ix in 0..a.p.clips.len() {
+        let c = a.p.clips[ix].clone()
+        let (s, e) = (std.num.max<f64>(z.start, c.start), std.num.min<f64>(z.end, c.end))
+        if c.take != take || e <= s { continue }
+        a.go(a.p.clip_start(ix) + ((s + e) * 0.5 - c.start) / c.speed)
+        return .Some((ix, ti))
+    }
+    .None
+}
+
+/// Opens the box for the selected zoom. A zoom that follows the mouse starts at `mouse`.
+pub fn App.open_aim(mut a: App, ix: u64, ti: u64, mouse: (f64, f64)) {
+    let .Some((_, zi)) = a.p.find_zoom(a.zoom) else { return }
+    let z = a.p.takes[ti].zooms[zi]
+    let area = a.p.clips[ix].crop
+    let spot = zoom_box(a.p, ti, area, z.scale, if z.follow { mouse.0 } else { z.x }, if z.follow { mouse.1 } else { z.y })
+    a.framer = .Some(Framer { zoom: z.id, area, spot, from: spot, ratio: spot.w / spot.h })
+    a.stale = true
+}
+
+/// Whether a message leaves the box open. Anything else closes it without keeping it.
+priv fn beside_box(m: Msg) -> bool {
+    match m {
+        .Tick | .DragBox { .. } | .BoxLock { .. } | .BoxWhole | .BoxDone | .BoxDrop | .Scrub { .. } | .SeekTo { .. } | .Play | .Closer { .. } | .Rename { .. } | .HideWindow | .Menu { .. } => true
+        _ => false
+    }
 }
 
 // ---- timeline geometry ----
@@ -534,6 +674,7 @@ pub fn App.word_range(a: App) -> Option<(f64, f64)> {
 /// Selects a clip, a zoom or words, by id. The others are 0.
 priv fn App.select(mut a: App, clip: u64, zoom: u64, line: u64) {
     a.clip = clip
+    a.more = []
     a.zoom = zoom
     a.line = line
     a.panel = .Clip
@@ -559,6 +700,11 @@ priv fn App.grab(mut a: App, stage: ui.DragKind, scrub: bool) -> Project {
 /// A refused edit leaves the project alone and says why.
 pub fn App.on(mut a: App, move m: Msg) {
     if m is .Tick { return }
+    if a.framer is .Some(_) && !beside_box(m) {
+        if m is .Delete { return } // it is about the box now, not the clip
+        a.close_box()
+        if m is .Unpick { return }
+    }
     let before = a.p.clone()
     let bad: Option<str> = try { a.apply(move m)?; .None } catch { e => .Some(e.message.clone()) }
     if move bad is .Some(why) {
@@ -582,6 +728,80 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .Pick { clip } => a.select(clip, 0, 0)
         .PickZoom { id } => a.select(0, id, 0)
         .PickLine { id } => a.select(0, 0, id)
+        .PickMore { clip, range } => {
+            let .Some(to) = a.p.clip_index(clip) else { return }
+            let .Some(from) = a.p.clip_index(a.clip) else { a.select(clip, 0, 0); return }
+            if range {
+                a.more = []
+                for i in std.num.min<u64>(from, to)..std.num.max<u64>(from, to) + 1 { if i != from { a.more.push(a.p.clips[i].id) } }
+            } else {
+                let next: Vec<u64> = []
+                for id in a.chosen() { if id != clip { next.push(id) } }
+                if !a.chosen().contains(clip) { a.more.push(clip) }
+                else if next.len() > 0 {
+                    if clip == a.clip { a.clip = next[0] }
+                    a.more = []
+                    for id in next { if id != a.clip { a.more.push(id) } }
+                }
+            }
+            a.panel = .Clip
+        }
+        .PickAll => {
+            if a.p.clips.len() == 0 { return }
+            a.select(if a.clip != 0 { a.clip } else { a.p.clips[0].id }, 0, 0)
+            for c in a.p.clips { if c.id != a.clip { a.more.push(c.id) } }
+        }
+        .Crop => {
+            let .Some(ix) = a.p.clip_index(a.clip) else { fail EditError { message: "Select a clip first." } }
+            let ids = a.chosen()
+            // The picture behind the box must come from one of the clips it is for.
+            let here = if a.p.locate(a.playhead) is .Some((i, _)) { ids.contains(a.p.clips[i].id) } else { false }
+            if !here { a.go(a.p.clip_start(ix)) }
+            let spot = a.p.clips[ix].crop
+            a.framer = .Some(Framer { clips: move ids, spot, from: spot })
+            a.stale = true
+        }
+        .CropAll => {
+            let .Some(ix) = a.p.clip_index(a.clip) else { fail EditError { message: "Select a clip first." } }
+            let crop = a.p.clips[ix].crop
+            let ids: Vec<u64> = []
+            for c in a.p.clips { ids.push(c.id) }
+            a.edit("") { mut p => { p.set_crop(ids, crop)? } }?
+            a.tell("All ${ids.len()} clips have this crop now.")
+        }
+        .DragBox { hx, hy, stage, dx, dy } => if a.framer is .Some(f) {
+            let from = if stage is .Start { f.spot } else { f.from }
+            let aim = f.zoom != 0
+            // A zoom goes from 1.1 to 5 times.
+            let full = std.num.min<f64>(f.area.w, f.area.h * f.ratio)
+            let least = if aim { full / 5.0 / std.num.max<f64>(f.ratio, 1.0) } else { MIN_CROP }
+            let spot = if stage is .Cancel { from } else { reshaped(from, f.area, hx, hy, dx * f.area.w, dy * f.area.h, f.ratio, least, if aim { full / 1.1 } else { 1.0 }) }
+            a.framer = .Some(Framer { spot, from, ..f.clone() })
+        }
+        .BoxLock { on } => if a.framer is .Some(f) {
+            if f.zoom != 0 { return }
+            let ratio = if on { a.video_ratio() } else { 0.0 }
+            let spot = f.spot
+            if on {
+                let w = std.num.min<f64>(std.num.max<f64>(std.num.min<f64>(spot.w, spot.h * ratio), MIN_CROP * std.num.max<f64>(ratio, 1.0)), ratio)
+                let h = w / ratio
+                spot = Crop { x: spot.x + (spot.w - w) * 0.5, y: spot.y + (spot.h - h) * 0.5, w, h }.inside(Crop {})
+            }
+            a.framer = .Some(Framer { spot, from: spot, ratio, ..f.clone() })
+        }
+        .BoxWhole => if a.framer is .Some(f) { if f.zoom == 0 { a.framer = .Some(Framer { spot: Crop {}, from: Crop {}, ratio: 0.0, ..f.clone() }) } }
+        .BoxDrop => a.close_box()
+        .BoxDone => {
+            let held = std.mem.replace<Option<Framer>>(mut a.framer, .None)
+            a.stale = true
+            if move held is .Some(f) {
+                if f.zoom == 0 { a.edit("") { mut p => { p.set_crop(f.clips, f.spot)? } }? }
+                else if a.p.find_zoom(f.zoom) is .Some((ti, _)) {
+                    let level = box_zoom(a.p, ti, f.area, f.spot.w)
+                    a.edit("") { mut p => { p.aim_zoom(f.zoom, level, f.spot.x + f.spot.w * 0.5, f.spot.y + f.spot.h * 0.5)? } }?
+                }
+            }
+        }
         .Unpick => { a.clip = 0; a.zoom = 0; a.line = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
         .Split => {
             let t = a.playhead
@@ -590,6 +810,7 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .Delete => {
             if a.word_a is .Some(_) { return a.apply(.CutWords)? }
             let (clip, zoom, line) = (a.clip, a.zoom, a.line)
+            if a.more.len() > 0 { fail EditError { message: "Select one clip to delete it." } }
             if zoom != 0 { a.edit("") { mut p => { p.remove_zoom(zoom)? } }? }
             else if line != 0 { a.edit("") { mut p => { p.remove_line(line)? } }? }
             else if clip != 0 { a.edit("") { mut p => { p.remove(clip)? } }? }
@@ -597,6 +818,7 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         }
         .Duplicate => {
             let id = a.clip
+            if a.more.len() > 0 { fail EditError { message: "Select one clip to duplicate it." } }
             a.edit("") { mut p =>
                 let .Some(ix) = p.clip_index(id) else { fail EditError { message: "Select a clip first." } }
                 let c = p.clips[ix].clone()
@@ -604,6 +826,7 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
                 let made = p.place(c.take, c.start, c.end, .Some(end))?
                 p.set_speed(made, c.speed)?
                 p.set_volume(made, c.volume)?
+                p.set_crop([made], c.crop)?
             }?
         }
         .Undo => { let q: Option<Project> = try a.undo.pop(); if move q is .Some(was) { a.step_to(move was, true) } }
@@ -614,7 +837,7 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .ZoomFollow => {
             let id = a.zoom
             a.edit("") { mut p =>
-                if p.find_zoom(id) is .Some((t, z)) { p.takes[t].zooms[z].follow = !p.takes[t].zooms[z].follow }
+                if p.find_zoom(id) is .Some((t, z)) { p.takes[t].zooms[z].follow = true }
             }?
         }
         .AddZoom => {

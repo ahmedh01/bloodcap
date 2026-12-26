@@ -250,7 +250,15 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
       sh = [[sh imageByApplyingGaussianBlurWithSigma:blur] imageByCroppingToRect:canvas];
       out = [sh imageByCompositingOverImage:out];
     }
-    CIImage *img = [FitInto([CIImage imageWithCVPixelBuffer:screen], card) imageByCroppingToRect:CGRectIntersection(visible, canvas)];
+    CIImage *src = [CIImage imageWithCVPixelBuffer:screen];
+    NSArray *cr = clip[@"crop"]; // the part of the recording this clip keeps, from its top left
+    if (cr.count == 4) {
+      CGSize e = src.extent.size;
+      CGFloat x = [cr[0] doubleValue], y = [cr[1] doubleValue], w = [cr[2] doubleValue], h = [cr[3] doubleValue];
+      CGRect keep = CGRectMake(round(x * e.width), round((1 - y - h) * e.height), round(w * e.width), round(h * e.height));
+      src = [src imageByCroppingToRect:CGRectIntersection(keep, src.extent)];
+    }
+    CIImage *img = [FitInto(src, card) imageByCroppingToRect:CGRectIntersection(visible, canvas)];
     if (radius > 0.5) img = Masked(img, Rounded(visible, radius, CIColor.whiteColor));
     out = [img imageByCompositingOverImage:out];
   }

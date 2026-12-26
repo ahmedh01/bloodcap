@@ -445,3 +445,86 @@ test "pressed keys follow the cuts and speed, count up, and stop where another r
     p.style.keys = false
     assert make_plan(p, "", 1080, 60).keys.len() == 0
 }
+
+test "a crop belongs to its clip and survives a split, a cut and a move" {
+    let p = two_takes()?
+    let id = p.clips[0].id
+    let c = Crop { x: 0.25, y: 0.1, w: 0.5, h: 0.6 }
+    p.set_crop([id], c)?
+    assert p.clips[0].crop == c && p.clips[1].crop.whole()
+    let right = p.split(4.0)?
+    assert p.clips[1].id == right && p.clips[1].crop == c
+    p.set_crop([right], Crop {})?
+    assert p.clips[0].crop == c && p.clips[1].crop.whole()
+    p.cut_range(1.0, 2.0)?
+    assert p.clips[0].crop == c && p.clips[1].crop == c && p.clips[2].crop.whole()
+    p.move_clip(id, 3)?
+    assert p.clips[3].crop == c
+}
+
+test "a crop stays in the picture, and a bad one changes nothing" {
+    let p = two_takes()?
+    let ids: Vec<u64> = [p.clips[0].id, p.clips[1].id]
+    p.set_crop(ids, Crop { x: 0.8, y: -0.2, w: 0.5, h: 0.5 })?
+    assert close(p.clips[1].crop.x, 0.5) && close(p.clips[1].crop.y, 0.0)
+    let was = p.clone()
+    assert (try p.set_crop(ids, Crop { x: 0.0, y: 0.0, w: 0.05, h: 0.5 })).is_err()
+    assert (try p.set_crop([ids[0], 999], Crop {})).is_err()
+    assert p == was
+    p.set_crop(ids, Crop { x: 0.0, y: 0.001, w: 0.999, h: 0.998 })?
+    assert p.clips[0].crop.whole()
+}
+
+test "a project from before crops opens with the whole picture" {
+    let old = "{\"id\":4,\"take\":\"a\",\"start\":0.0,\"end\":2.0,\"speed\":1.0,\"volume\":1.0}"
+    let c: Option<Clip> = try std.json.decode<Clip>(old)
+    assert if c is .Some(x) { x.crop.whole() } else { false }
+}
+
+test "a cropped clip fills the stage, moves the mouse with it, and hides a mouse that is outside" {
+    let p = Project { name: "t" }
+    let id = p.add_take(a_take("a", 2.0), .None)?
+    p.set_crop([id], Crop { x: 0.5, y: 0.0, w: 0.5, h: 1.0 })?
+    let s: Vec<Sample> = []
+    for i in 0..240u64 { s.push(Sample { t: i.to_f64() / 120.0, x: if i < 120 { 0.75 } else { 0.25 }, y: 0.5, down: false }) }
+    let m = motion_table(p, [move s])
+    let shape = m[2].to_f64() * 1920.0 / (m[3].to_f64() * 1080.0)
+    assert std.f64.abs(shape - 0.8) < 0.001 // half of 1600x1000 is 800x1000
+    assert std.f64.abs(m[4].to_f64() - (m[0].to_f64() + m[2].to_f64() * 0.5)) < 0.001 && m[6] == 1.0
+    assert m[115 * STRIDE + 6] == 0.0
+}
+
+test "a zoom box and the zoom it makes agree, inside a crop too" {
+    let p = Project { name: "t" }
+    let id = p.add_take(a_take("a", 6.0), .None)?
+    let c = Crop { x: 0.2, y: 0.2, w: 0.6, h: 0.6 }
+    p.set_crop([id], c)?
+    let z = p.add_zoom("a", 1.0, 5.0, 1.8, .None)?
+    p.aim_zoom(z, 2.0, 0.65, 0.4)?
+    let b = zoom_box(p, 0, c, 2.0, 0.65, 0.4)
+    assert close(b.w, 0.3) && close(b.x, 0.5) && close(box_zoom(p, 0, c, b.w), 2.0)
+    // At 4 s all of the box is on the stage.
+    let m = motion_table(p, [[]])
+    let row = 240 * STRIDE
+    let left = m[row].to_f64() + (b.x - c.x) / c.w * m[row + 2].to_f64()
+    let top = m[row + 1].to_f64() + (b.y - c.y) / c.h * m[row + 3].to_f64()
+    let (right, low) = (left + b.w / c.w * m[row + 2].to_f64(), top + b.h / c.h * m[row + 3].to_f64())
+    assert left > 0.035 && right < 0.965 && top > 0.065 && low < 0.935 && right - left > 0.7
+    p.style.aspect = "9:16"
+    p.style.framing = "fill"
+    let tall = zoom_box(p, 0, c, 2.0, 0.5, 0.5)
+    assert tall.w < 0.15 && close(tall.h, 0.3)
+}
+
+test "a cut between two crops is instant, and clicks that are cropped out make no zoom" {
+    let p = Project { name: "t" }
+    let id = p.add_take(a_take("a", 6.0), .None)?
+    let right = p.split(3.0)?
+    p.set_crop([right], Crop { x: 0.0, y: 0.0, w: 0.5, h: 0.5 })?
+    let s: Vec<Sample> = []
+    for i in 0..720u64 { let t = i.to_f64() / 120.0; s.push(Sample { t, x: 0.9, y: 0.9, down: (t > 1.0 && t < 1.1) || (t > 5.0 && t < 5.1) }) }
+    assert p.auto_zoom("a", s, 1.8)? == 1 && p.takes[0].zooms[0].start < 1.0
+    p.takes[0].zooms = []
+    let m = motion_table(p, [move s])
+    assert m[179 * STRIDE + 6] == 1.0 && m[181 * STRIDE + 6] == 0.0 && p.clips[0].id == id
+}

@@ -61,6 +61,9 @@ in recordings an agent starts.
 | Redo that | Said it wrong? Press the round arrow. The recording pauses and goes back to before your last sentence, or 10 seconds if it hears no speech. A card plays the last few seconds you kept and shows the screen as it was. Drag the bar under the picture to choose the exact spot. Put the screen back, resume and say it again; or go back further, or "Never mind" to keep everything. The recording keeps the part left out: one undo in the editor brings it back |
 | Reorder, trim | Drag a clip, or its edges |
 | Split, zoom, delete | S, Z, Backspace |
+| Crop | Click a clip, then Crop in the Clip tab. Drag the box or its handles, then Done or Return. "Show everything" takes the crop off. The recording itself keeps the whole picture |
+| Crop several clips | Shift-click or Cmd-click them, or Cmd-A for all, then Crop. "Use this crop on all clips" copies one clip's crop to the rest |
+| Zoom into an area | Click a zoom and choose "An area", then drag the box. It works inside a crop too. "Follow mouse" goes back |
 | Put words on the screen | Text, or T. Type them in the Clip tab and choose bottom, top or a full title. Put \*stars\* around words to colour them. Drag the words on the timeline to move them, or an edge to change how long they show |
 | Play | Space |
 | Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |

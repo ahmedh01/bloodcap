@@ -31,8 +31,9 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "trim_clip", about: "Set where a clip starts and ends inside its take.", props: "$P${num("clip", "Clip id")}${num("start", "Take seconds")}${num("end", "Take seconds")}", needed: "[\"project\",\"clip\",\"start\",\"end\"]" }
         Tool { name: "add_clip", about: "Place part of an existing take on the timeline again.", props: "$P${word("take", "Take id")}${num("start", "Take seconds")}${num("end", "Take seconds")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\",\"take\",\"start\",\"end\"]" }
         Tool { name: "set_clip", about: "Change a clip's speed or volume.", props: "$P${num("clip", "Clip id")}${num("speed", "0.25 to 8")}${num("volume", "0 to 2")}", needed: "[\"project\",\"clip\"]" }
+        Tool { name: "set_crop", about: "Show only part of the recording in a clip, enlarged to fit the frame. Give x, y, width and height as fractions of the whole recording; leave all four out to show everything again. Zooms work inside the crop.", props: "$P,\"clips\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"description\":\"Clip ids. Leave out for every clip\"}${num("x", "Left edge, 0 to 1")}${num("y", "Top edge, 0 to 1")}${num("width", "0.1 to 1")}${num("height", "0.1 to 1")}", needed: "[\"project\"]" }
         Tool { name: "import_video", about: "Copy a movie file into the project and add it to the timeline.", props: "$P${word("path", "Full path of the movie")}${num("at", "Timeline seconds to insert at. Leave out for the end")}", needed: "[\"project\",\"path\"]" }
-        Tool { name: "add_zoom", about: "Zoom in for a stretch of time. It must stay inside one recording, but may run across cuts in it. Give x and y to hold on a spot; leave them out to follow the mouse.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${num("scale", "1.1 to 5, default 1.8")}${num("x", "0 is the left edge of the picture, 1 the right")}${num("y", "0 is the top, 1 the bottom")}", needed: "[\"project\",\"from\",\"to\"]" }
+        Tool { name: "add_zoom", about: "Zoom in for a stretch of time. It must stay inside one recording, but may run across cuts in it. Give x and y to hold on a spot; leave them out to follow the mouse. They are fractions of the whole recording, also when the clip is cropped.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${num("scale", "1.1 to 5, default 1.8")}${num("x", "0 is the left edge of the picture, 1 the right")}${num("y", "0 is the top, 1 the bottom")}", needed: "[\"project\",\"from\",\"to\"]" }
         Tool { name: "delete_zoom", about: "Remove one zoom.", props: "$P${num("zoom", "Zoom id")}", needed: "[\"project\",\"zoom\"]" }
         Tool { name: "auto_zoom", about: "Replace all zooms with ones placed where the user clicked.", props: "$P${num("scale", "1.1 to 5, default 1.8")}", needed: "[\"project\"]" }
         Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}${flag("keys", "Show the shortcuts and special keys that were pressed, if the recording has them")}${num("keys_size", "0.025 to 0.12")}${word("keys_place", "top-left, top, top-right, bottom-left, bottom or bottom-right")}", needed: "[\"project\"]" }
@@ -85,6 +86,12 @@ priv fn opt_flag(a: std.json.Cursor, key: str) -> Option<bool> fails { EditError
     try { a.opt_bool(key)? } catch { e => fail bad_args(e) }
 }
 
+priv fn opt_ids(a: std.json.Cursor, key: str) -> Option<Vec<u64>> fails { EditError } {
+    try {
+        match a.opt_field(key)? { .Some(c) => .Some(c.decode<Vec<u64>>()?), .None => .None }
+    } catch { e => fail bad_args(e) }
+}
+
 /// Only projects in the library can be named, never a path.
 priv fn project_arg(a: std.json.Cursor) -> str needs { std.sys.Fs, std.sys.Env } fails { EditError } {
     let id = need_text(a, "project")?
@@ -95,9 +102,9 @@ priv fn project_arg(a: std.json.Cursor) -> str needs { std.sys.Fs, std.sys.Env }
 // ---- reading ----
 
 @derive(std.Json)
-priv struct ClipView { clip: u64, take: str, from: f64, to: f64, take_start: f64, take_end: f64, speed: f64, volume: f64 }
+priv struct ClipView { clip: u64, take: str, from: f64, to: f64, take_start: f64, take_end: f64, speed: f64, volume: f64, crop: Crop }
 @derive(std.Json)
-priv struct ZoomView { zoom: u64, from: f64, to: f64, scale: f64, follows_pointer: bool }
+priv struct ZoomView { zoom: u64, from: f64, to: f64, scale: f64, follows_pointer: bool, x: f64, y: f64 }
 @derive(std.Json)
 priv struct TakeView { take: str, name: str, seconds: f64, width: u64, height: u64, has_camera: bool, has_sound: bool, words: u64 }
 @derive(std.Json)
@@ -113,12 +120,12 @@ pub fn timeline_json(p: Project) -> str {
     let at: f64 = 0.0
     for c in p.clips {
         let end = at + c.length()
-        clips.push(ClipView { clip: c.id, take: c.take.clone(), from: round3(at), to: round3(end), take_start: round3(c.start), take_end: round3(c.end), speed: c.speed, volume: c.volume })
+        clips.push(ClipView { clip: c.id, take: c.take.clone(), from: round3(at), to: round3(end), take_start: round3(c.start), take_end: round3(c.end), speed: c.speed, volume: c.volume, crop: c.crop })
         if p.take_index(c.take) is .Some(ti) {
             for z in p.takes[ti].zooms {
                 let s = std.num.max<f64>(z.start, c.start)
                 let e = std.num.min<f64>(z.end, c.end)
-                if e > s { zooms.push(ZoomView { zoom: z.id, from: round3(at + (s - c.start) / c.speed), to: round3(at + (e - c.start) / c.speed), scale: z.scale, follows_pointer: z.follow }) }
+                if e > s { zooms.push(ZoomView { zoom: z.id, from: round3(at + (s - c.start) / c.speed), to: round3(at + (e - c.start) / c.speed), scale: z.scale, follows_pointer: z.follow, x: z.x, y: z.y }) }
             }
         }
         at = end
@@ -300,6 +307,20 @@ pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.
             if volume is .Some(x) { p.set_volume(id, x)? }
         }?
         return after(dir, "Changed.")?
+    }
+    if name == "set_crop" {
+        let (x, y, w, h) = (opt_num(a, "x")?, opt_num(a, "y")?, opt_num(a, "width")?, opt_num(a, "height")?)
+        let crop = Crop {}
+        if !(x is .None && y is .None && w is .None && h is .None) { crop = Crop { x: need_num(a, "x")?, y: need_num(a, "y")?, w: need_num(a, "width")?, h: need_num(a, "height")? } }
+        let some = opt_ids(a, "clips")?
+        let n: u64 = 0
+        update(dir) { mut p =>
+            let ids: Vec<u64> = []
+            if some is .Some(list) { for id in list { ids.push(id) } } else { for c in p.clips { ids.push(c.id) } }
+            p.set_crop(ids, crop)?
+            n = ids.len()
+        }?
+        return said("${if crop.whole() { "The whole picture shows" } else { "Cropped" }} in $n clips.")
     }
     if name == "import_video" {
         let path = need_text(a, "path")?

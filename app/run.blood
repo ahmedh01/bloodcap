@@ -50,6 +50,8 @@ pub fn App.open(mut a: App, dir: str) needs { Engine, std.sys.Fs } {
             a.undo = []
             a.redo = []
             a.clip = 0
+            a.more = []
+            a.framer = .None
             a.zoom = 0
             a.line = 0
             a.playhead = 0.0
@@ -145,6 +147,7 @@ priv fn App.file_take(mut a: App, mut d: Desk, id: str, at: Option<f64>) needs {
     }
     d.pointers = []
     a.clip = clip
+    a.more = []
     a.zoom = 0
     a.line = 0
     a.playhead = a.p.clip_start(a.p.clip_index(clip) ?? 0)
@@ -188,8 +191,9 @@ priv fn App.refresh(mut a: App, mut d: Desk) needs { Engine, std.sys.Fs } {
     a.stale = false
     d.last_load = a.now_ns
     if d.pointers.len() != a.p.takes.len() { d.pointers = load_pointers(a.dir, a.p) }
-    let plan = std.json.encode<Plan>(make_plan(a.p, a.dir, 1080, 60))
-    let table = motion_table(a.p, d.pointers)
+    let shown = a.on_screen()
+    let plan = std.json.encode<Plan>(make_plan(shown, a.dir, 1080, 60))
+    let table = motion_table(shown, d.pointers)
     if Engine.preview_load(plan, table, 1440u32) != 0 { a.tell("A clip's movie file could not be opened.") }
     Engine.preview_seek(a.playhead)
     d.hot_until = a.now_ns + SECOND
@@ -641,6 +645,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
                 let made: u64 = 0
                 a.edit("") { mut p => { made = p.place(id, 0.0, end, .None)? } }?
                 a.clip = made
+                a.more = []
                 a.playhead = a.p.clip_start(a.p.clip_index(made) ?? 0)
             } else { a.file_take(mut d, id, .None)? }
             Engine.preview_seek(a.playhead)
@@ -665,6 +670,14 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         }
         .Trash => a.trash(mut d)?
         .Import => a.import(mut d)?
+        .AimZoom => {
+            let .Some((ix, ti)) = a.go_to_zoom(a.zoom) else { return }
+            if d.pointers.len() != a.p.takes.len() { d.pointers = load_pointers(a.dir, a.p) }
+            let crop = a.p.clips[ix].crop
+            let mouse = (crop.x + crop.w * 0.5, crop.y + crop.h * 0.5)
+            if a.p.locate(a.playhead) is .Some((_, src)) { if d.pointers[ti].len() > 0 { let m = d.pointers[ti][sample_at(d.pointers[ti], src)]; mouse = (m.x, m.y) } }
+            a.open_aim(ix, ti, mouse)
+        }
         .AutoZoom => {
             if d.pointers.len() != a.p.takes.len() { d.pointers = load_pointers(a.dir, a.p) }
             let before = a.p.clone()
@@ -1033,6 +1046,8 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
     let kept: u64 = 0
     let gone = ""
     let looks: u64 = 0
+    let crops: u64 = 0
+    let undone: u64 = 0
     let since = mono_ns()
     let begun = since
     while r.next(mut a, { a, mut sh => shell(a, mut sh, true) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
@@ -1072,7 +1087,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => if crops == 0 { "clip" } else if crops == 1 { "cropping" } else if crops == 2 { "cropped" } else if crops == 3 { "aiming" } else { "aimed" }, 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture.starts_with("hud") || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else if picture == "asking" { .Ask } else { .Main }
@@ -1090,7 +1105,20 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             0 => if a.cards.len() > 0 { a.on(.Open { name: a.cards[0].folder.clone() }) }
             1 => a.on(.Scrub { stage: .Start, x: 420.0 })
             2 => { a.on(.Scrub { stage: .End, x: 420.0 }); a.on(.Pick { clip: a.p.clips[0].id }) }
-            3 => if a.p.takes[0].zooms.len() > 0 { a.on(.PickZoom { id: a.p.takes[0].zooms[0].id }) }
+            3 => {
+                // Crop both clips, look at it, aim a zoom inside the crop, then undo it all.
+                crops += 1
+                if crops == 1 { undone = a.undo.len(); a.on(.PickAll); a.on(.Crop); a.on(.DragBox { hx: 1, hy: 1, stage: .Start, dx: 0.0, dy: 0.0 }); a.on(.DragBox { hx: 1, hy: 1, stage: .End, dx: -0.3, dy: -0.2 }); a.on(.DragBox { hx: 0, hy: 0, stage: .Start, dx: 0.0, dy: 0.0 }); a.on(.DragBox { hx: 0, hy: 0, stage: .End, dx: 0.1, dy: 0.1 }); continue }
+                if crops == 2 { a.on(.BoxDone); continue }
+                if a.p.takes[0].zooms.len() == 0 { std.sys.Stdio.eprintln("ui-check: there is no zoom to aim"); return 1 }
+                if crops == 3 { a.on(.PickZoom { id: a.p.takes[0].zooms[0].id }); a.on(.AimZoom); continue }
+                if crops == 4 { a.on(.DragBox { hx: -1, hy: 0, stage: .Start, dx: 0.0, dy: 0.0 }); a.on(.DragBox { hx: -1, hy: 0, stage: .End, dx: 0.1, dy: 0.0 }); a.on(.BoxDone); continue }
+                if a.p.clips[1].crop.whole() || a.p.takes[0].zooms[0].follow || a.undo.len() != undone + 2 { std.sys.Stdio.eprintln("ui-check: the crop or the zoom's area was not kept: ${a.toast}"); return 1 }
+                a.on(.Undo)
+                a.on(.Undo)
+                if !a.p.clips[1].crop.whole() || !a.p.takes[0].zooms[0].follow { std.sys.Stdio.eprintln("ui-check: undo did not take the crop off"); return 1 }
+                a.on(.PickZoom { id: a.p.takes[0].zooms[0].id })
+            }
             4 => { a.on(.AtPlayhead { on: true }); a.on(.Sheet { sheet: .Record }) }
             5 => {
                 if a.sheet is .Record { a.on(if a.mic_list { .Sheet { sheet: .Export } } else if a.camera_list { .ListMics } else { .ListCameras }); continue }

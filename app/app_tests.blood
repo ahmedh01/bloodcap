@@ -253,3 +253,132 @@ test "the card runs back to where the recording carries on" {
     }
     assert close(last, 12.0) && close(r.clock_at(9_000_000_000), 12.0)
 }
+
+priv fn near_box(c: Crop, x: f64, y: f64, w: f64, h: f64) -> bool { close(c.x, x) && close(c.y, y) && close(c.w, w) && close(c.h, h) }
+
+priv fn pull(mut a: App, hx: i64, hy: i64, dx: f64, dy: f64) {
+    a.on(.DragBox { hx, hy, stage: .Start, dx: 0.0, dy: 0.0 })
+    a.on(.DragBox { hx, hy, stage: .Move, dx: dx * 2.0, dy: dy * 2.0 })
+    a.on(.DragBox { hx, hy, stage: .End, dx, dy })
+}
+
+test "clips are added to the selection, taken out, and picked as a range" {
+    let a = an_app()?
+    let _ = a.p.split(3.0)?
+    let _ = a.p.split(6.0)?
+    let ids: Vec<u64> = []
+    for c in a.p.clips { ids.push(c.id) }
+    a.on(.Pick { clip: ids[2] })
+    a.on(.PickMore { clip: ids[0], range: true })
+    assert a.chosen() == [ids[0], ids[1], ids[2]]
+    a.on(.PickMore { clip: ids[3], range: true })
+    assert a.chosen() == [ids[2], ids[3]]
+    a.on(.PickMore { clip: ids[0], range: false })
+    a.on(.PickMore { clip: ids[2], range: false })
+    assert a.chosen() == [ids[0], ids[3]]
+    a.on(.PickMore { clip: ids[3], range: false })
+    a.on(.PickMore { clip: ids[0], range: false }) // the last one stays
+    assert a.chosen() == [ids[0]]
+    a.on(.PickAll)
+    assert a.chosen() == ids
+    let was = a.p.clone()
+    a.on(.Delete)
+    assert a.p == was && a.toast.len() > 0
+    a.on(.Pick { clip: ids[1] })
+    assert a.chosen() == [ids[1]]
+}
+
+test "one box crops the selected clips, as one undo step" {
+    let a = an_app()?
+    let _ = a.p.split(5.0)?
+    a.on(.Pick { clip: a.p.clips[1].id })
+    a.on(.PickMore { clip: a.p.clips[2].id, range: false })
+    a.on(.Crop)
+    assert close(a.playhead, 5.0) // the picture is from a clip it crops
+    pull(mut a, -1, -1, 0.2, 0.1)
+    pull(mut a, 1, 0, -0.3, 0.0)
+    assert a.p.clips[1].crop.whole() && a.undo.len() == 0
+    a.on(.BoxDone)
+    assert a.framer is .None && a.undo.len() == 1 && a.p.clips[0].crop.whole()
+    assert near_box(a.p.clips[1].crop, 0.2, 0.1, 0.5, 0.9) && a.p.clips[2].crop == a.p.clips[1].crop
+    a.on(.Pick { clip: a.p.clips[2].id })
+    a.on(.CropAll)
+    assert a.p.clips[0].crop == a.p.clips[2].crop
+    a.on(.Undo)
+    a.on(.Undo)
+    assert a.p.clips[1].crop.whole() && a.p.clips[2].crop.whole()
+}
+
+test "cancel, Escape and other work leave the crop as it was" {
+    let a = an_app()?
+    let id = a.p.clips[0].id
+    let was = a.p.clone()
+    a.on(.Pick { clip: id })
+    a.on(.Crop)
+    pull(mut a, 1, 1, -0.4, -0.4)
+    a.on(.Delete)
+    assert a.framer is .Some(_) && a.p == was
+    a.on(.Unpick)
+    assert a.framer is .None && a.clip == id && a.p == was
+    a.on(.Crop)
+    pull(mut a, 1, 1, -0.4, -0.4)
+    a.on(.BoxDrop)
+    a.on(.Crop)
+    pull(mut a, 1, 1, -0.4, -0.4)
+    a.on(.PickZoom { id: 0 })
+    assert a.framer is .None && a.p == was && a.undo.len() == 0
+}
+
+test "a box stays in the picture and keeps the video's shape when asked" {
+    let a = an_app()?
+    a.on(.Pick { clip: a.p.clips[0].id })
+    a.on(.Crop)
+    pull(mut a, 1, 1, -5.0, -5.0)
+    if a.framer is .Some(f) { assert near_box(f.spot, 0.0, 0.0, 0.1, 0.1) }
+    pull(mut a, 0, 0, 5.0, 5.0)
+    if a.framer is .Some(f) { assert near_box(f.spot, 0.9, 0.9, 0.1, 0.1) }
+    a.on(.BoxWhole)
+    a.on(.BoxLock { on: true })
+    let shapes: Vec<(i64, i64)> = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
+    for s in shapes {
+        for by in [-0.7f64, -0.2, 0.15, 0.9] {
+            pull(mut a, s.0, s.1, by, by)
+            if a.framer is .Some(f) {
+                let c = f.spot
+                assert c.x > -0.0001 && c.y > -0.0001 && c.x + c.w < 1.0001 && c.y + c.h < 1.0001 && c.w > 0.0999 && c.h > 0.0999
+                assert std.f64.abs(c.w * 1600.0 / (c.h * 1000.0) - 16.0 / 9.0) < 0.001
+            } else { assert false }
+        }
+    }
+}
+
+test "a zoom goes to an area drawn inside the crop, and back to the mouse" {
+    let a = an_app()?
+    let id = a.p.clips[0].id
+    a.p.set_crop([id], Crop { x: 0.2, y: 0.2, w: 0.5, h: 0.5 })?
+    let z = a.p.add_zoom("a", 2.0, 4.0, 2.0, .None)?
+    a.on(.PickZoom { id: z })
+    let .Some((ix, ti)) = a.go_to_zoom(z) else { fail EditError { message: "The zoom was not found." } }
+    assert close(a.playhead, 3.0)
+    a.open_aim(ix, ti, (0.0, 0.0)) // the mouse is outside the crop
+    if a.framer is .Some(f) { assert near_box(f.spot, 0.2, 0.2, 0.25, 0.25) }
+    pull(mut a, 0, 0, 0.2, 0.0) // parts of what is shown, which is half the picture
+    pull(mut a, 1, 1, -0.9, -0.9)
+    a.on(.BoxDone)
+    let got = a.p.takes[0].zooms[0]
+    assert !got.follow && close(got.scale, 5.0) && close(got.x, 0.35) && close(got.y, 0.25) && a.undo.len() == 1
+    a.on(.ZoomFollow)
+    assert a.p.takes[0].zooms[0].follow
+}
+
+test "the plain picture is shown only while a box is drawn, and is never what is saved" {
+    let a = an_app()?
+    let was = a.p.clone()
+    a.on(.Pick { clip: a.p.clips[0].id })
+    assert a.on_screen() == was
+    a.on(.Crop)
+    assert a.on_screen().style.padding == BOX_PAD && a.p == was && a.stale
+    a.stale = false
+    a.on(.BoxDrop)
+    assert a.on_screen() == was && a.stale
+}

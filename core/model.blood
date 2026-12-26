@@ -49,6 +49,15 @@ pub struct Take {
     pub keys: Vec<Key> = []
 }
 
+/// The part of the picture that shows, as fractions of the whole picture.
+@derive(std.Json, Eq, Copy)
+pub struct Crop {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 1.0
+    pub h: f64 = 1.0
+}
+
 /// A stretch of a take placed on the timeline. Clips play in list order with no gaps.
 @derive(std.Json, Eq)
 pub struct Clip {
@@ -58,6 +67,7 @@ pub struct Clip {
     pub end: f64
     pub speed: f64 = 1.0
     pub volume: f64 = 1.0
+    pub crop: Crop = Crop {}
 }
 
 @derive(std.Json, Eq)
@@ -290,6 +300,34 @@ pub fn Project.set_volume(mut p: Project, id: u64, volume: f64) fails { EditErro
     p.clips[ix].volume = std.num.clamp<f64>(volume, 0.0, 2.0)
 }
 
+/// The smallest crop, as a part of the picture each way.
+pub const MIN_CROP: f64 = 0.1
+
+pub fn Crop.whole(c: Crop) -> bool { c == Crop {} }
+
+pub fn Crop.holds(c: Crop, x: f64, y: f64) -> bool { x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h }
+
+/// Moves a crop that sticks out back inside `area`.
+pub fn Crop.inside(c: Crop, area: Crop) -> Crop {
+    let w = std.num.min<f64>(c.w, area.w)
+    let h = std.num.min<f64>(c.h, area.h)
+    Crop { x: std.num.clamp<f64>(c.x, area.x, area.x + area.w - w), y: std.num.clamp<f64>(c.y, area.y, area.y + area.h - h), w, h }
+}
+
+/// Gives every clip in `ids` the same crop. One that leaves next to nothing out is no crop.
+pub fn Project.set_crop(mut p: Project, ids: Vec<u64>, crop: Crop) fails { EditError } {
+    need_finite(crop.x, "x")?
+    need_finite(crop.y, "y")?
+    need_finite(crop.w, "width")?
+    need_finite(crop.h, "height")?
+    if crop.w < MIN_CROP - 0.0001 || crop.h < MIN_CROP - 0.0001 { fail EditError { message: "A crop must keep at least a tenth of the picture each way." } }
+    if ids.len() == 0 { fail EditError { message: "Select a clip first." } }
+    let c = crop.inside(Crop {})
+    if c.w > 0.995 && c.h > 0.995 { c = Crop {} }
+    for id in ids { let _ = need_clip(p, id)? }
+    for id in ids { p.clips[need_clip(p, id)?].crop = c }
+}
+
 /// Deletes timeline seconds `from..to` and closes the gap.
 pub fn Project.cut_range(mut p: Project, from: f64, to: f64) fails { EditError } {
     need_finite(from, "from")?
@@ -360,6 +398,17 @@ pub fn Project.set_zoom_scale(mut p: Project, id: u64, scale: f64) fails { EditE
     need_finite(scale, "scale")?
     let .Some((t, z)) = p.find_zoom(id) else { fail EditError { message: "There is no zoom $id." } }
     p.takes[t].zooms[z].scale = std.num.clamp<f64>(scale, 1.1, 5.0)
+}
+
+/// Holds a zoom on a spot of the whole picture instead of following the mouse.
+pub fn Project.aim_zoom(mut p: Project, id: u64, scale: f64, x: f64, y: f64) fails { EditError } {
+    need_finite(x, "x")?
+    need_finite(y, "y")?
+    p.set_zoom_scale(id, scale)?
+    let .Some((t, z)) = p.find_zoom(id) else { fail EditError { message: "There is no zoom $id." } }
+    p.takes[t].zooms[z].follow = false
+    p.takes[t].zooms[z].x = std.num.clamp<f64>(x, 0.0, 1.0)
+    p.takes[t].zooms[z].y = std.num.clamp<f64>(y, 0.0, 1.0)
 }
 
 // ---- words ----

@@ -88,12 +88,27 @@ pub fn suggest_zooms(s: Vec<Sample>, duration: f64) -> Vec<(f64, f64)> {
     out
 }
 
+/// The mouse without the clicks that every clip showing that moment crops out.
+priv fn Project.seen_clicks(p: Project, take: str, s: Vec<Sample>) -> Vec<Sample> {
+    let out = s.clone()
+    for i in 0..out.len() {
+        if !out[i].down { continue }
+        let (cut, seen) = (false, false)
+        for c in p.clips {
+            if c.take != take || out[i].t < c.start || out[i].t > c.end { continue }
+            if c.crop.holds(out[i].x, out[i].y) { seen = true } else { cut = true }
+        }
+        if cut && !seen { out[i].down = false }
+    }
+    out
+}
+
 /// Replaces a take's zooms with suggestions from its clicks. Returns how many were made.
 pub fn Project.auto_zoom(mut p: Project, take: str, s: Vec<Sample>, scale: f64) -> u64 fails { EditError } {
     let .Some(ti) = p.take_index(take) else { fail EditError { message: "There is no take $take." } }
     p.takes[ti].zooms = []
     let made: u64 = 0
-    for z in suggest_zooms(s, p.takes[ti].duration) {
+    for z in suggest_zooms(p.seen_clicks(take, s), p.takes[ti].duration) {
         if z.1 - z.0 < 0.3 { continue }
         let _ = p.add_zoom(take, z.0, z.1, scale, .None)?
         made += 1
@@ -126,6 +141,35 @@ pub fn frame_picture(sw: f64, sh: f64, st: Rect, fill: bool, zoom: f64, fx: f64,
     let w = sw * k
     let h = sh * k
     Rect { x: place_axis(fx, w, st.x, st.w), y: place_axis(fy, h, st.y, st.h), w, h }
+}
+
+/// How much of a cropped picture is in view without a zoom, as parts of the crop. It is less than all of
+/// it only when the picture fills the frame.
+priv fn in_view(p: Project, ti: u64, crop: Crop) -> (f64, f64) {
+    let one: f64 = 1.0
+    if p.style.framing != "fill" { return (one, one) }
+    let (cw, ch) = canvas_size(p.style.aspect, 1080)
+    let st = stage(cw.to_f64(), ch.to_f64(), p.style.padding)
+    let r = frame_picture(p.takes[ti].width.to_f64() * crop.w, p.takes[ti].height.to_f64() * crop.h, st, true, 1.0, 0.5, 0.5)
+    (std.num.min<f64>(st.w / r.w, 1.0), std.num.min<f64>(st.h / r.h, 1.0))
+}
+
+/// The part of the whole picture that a zoom of `scale` held on (`x`, `y`) shows.
+pub fn zoom_box(p: Project, ti: u64, crop: Crop, scale: f64, x: f64, y: f64) -> Crop {
+    let (vw, vh) = in_view(p, ti, crop)
+    let w = crop.w * vw / scale
+    let h = crop.h * vh / scale
+    Crop { x: x - w * 0.5, y: y - h * 0.5, w, h }.inside(crop)
+}
+
+/// The zoom level that shows a box this wide.
+pub fn box_zoom(p: Project, ti: u64, crop: Crop, w: f64) -> f64 { crop.w * in_view(p, ti, crop).0 / w }
+
+/// How many movie pixels each recorded pixel is stretched over at 1080p. Well over 1 looks soft.
+pub fn stretch(p: Project, ti: u64, crop: Crop) -> f64 {
+    let (cw, ch) = canvas_size(p.style.aspect, 1080)
+    let sw = p.takes[ti].width.to_f64() * crop.w
+    frame_picture(sw, p.takes[ti].height.to_f64() * crop.h, stage(cw.to_f64(), ch.to_f64(), p.style.padding), p.style.framing == "fill", 1.0, 0.5, 0.5).w / sw
 }
 
 priv fn zoom_at(t: Take, src: f64) -> Option<Zoom> {
@@ -188,19 +232,26 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
             // Nor must a cut in a wait, which nobody sees: the mouse is where it was.
             let unseen = p.clips[ix].take == p.clips[ix + 1].take && p.clips[ix].end <= p.clips[ix + 1].start && rests(p, pointers, p.clips[ix], p.clips[ix + 1])
             ix += 1
-            if !joined && !unseen { fresh = true }
+            if (!joined && !unseen) || p.clips[ix - 1].crop != p.clips[ix].crop { fresh = true }
         }
         let c = p.clips[ix]
         let src = std.num.min<f64>(c.start + (t - clip_at) * c.speed, c.end)
         let .Some(ti) = p.take_index(c.take) else { continue }
         let track = pointers[ti]
         let has = track.len() > 0
-        let now = if has { track[sample_at(track, src + POINTER_LEAD * c.speed)] } else { Sample { t: src, x: 0.5, y: 0.5, down: false } }
+        // From here on, places are parts of what the crop leaves.
+        let k = c.crop
+        let now = if has {
+            let m = track[sample_at(track, src + POINTER_LEAD * c.speed)]
+            Sample { t: m.t, x: (m.x - k.x) / k.w, y: (m.y - k.y) / k.h, down: m.down }
+        } else { Sample { t: src, x: 0.5, y: 0.5, down: false } }
         let z = zoom_at(p.takes[ti], src)
         let (want_zoom, want_x, want_y) = match z {
-            .Some(q) => if q.follow { (q.scale, now.x, now.y) } else { (q.scale, q.x, q.y) }
+            .Some(q) => if q.follow { (q.scale, now.x, now.y) } else { (q.scale, (q.x - k.x) / k.w, (q.y - k.y) / k.h) }
             .None => { let one: f64 = 1.0; (one, now.x, now.y) }
         }
+        let sw = p.takes[ti].width.to_f64() * k.w
+        let sh = p.takes[ti].height.to_f64() * k.h
         let tx = std.num.clamp<f64>(want_x, 0.0, 1.0)
         let ty = std.num.clamp<f64>(want_y, 0.0, 1.0)
         if fresh {
@@ -220,7 +271,7 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
             py.step(now.y, POINTER_RATE, dt)
             let fixed = if z is .Some(q) { !q.follow } else { false }
             if fill && has && !fixed {
-                let all = frame_picture(p.takes[ti].width.to_f64(), p.takes[ti].height.to_f64(), st, fill, zoom.x, 0.5, 0.5)
+                let all = frame_picture(sw, sh, st, fill, zoom.x, 0.5, 0.5)
                 chase(mut fx, tx, px, st.w * 0.5 / all.w, mut held_x, dt)
                 chase(mut fy, ty, py, st.h * 0.5 / all.h, mut held_y, dt)
             } else {
@@ -230,7 +281,7 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
                 fy.step(ty, if idle { 30.0 } else { FOLLOW_RATE }, dt)
             }
         }
-        let r = frame_picture(p.takes[ti].width.to_f64(), p.takes[ti].height.to_f64(), st, fill, zoom.x, fx.x, fy.x)
+        let r = frame_picture(sw, sh, st, fill, zoom.x, fx.x, fy.x)
         let shown = has && px.x >= -0.005 && px.x <= 1.005 && py.x >= -0.005 && py.x <= 1.005
         out.push((r.x / w).to_f32())
         out.push((r.y / h).to_f32())
@@ -262,7 +313,7 @@ priv fn click_glow(s: Vec<Sample>, t: f64) -> f64 {
 // ---- plan ----
 
 @derive(std.Json)
-pub struct PlanClip { pub video: str, pub camera: str, pub start: f64, pub len: f64, pub speed: f64, pub volume: f64, pub clip: Vec<f64> }
+pub struct PlanClip { pub video: str, pub camera: str, pub start: f64, pub len: f64, pub speed: f64, pub volume: f64, pub clip: Vec<f64>, pub crop: Vec<f64> }
 
 @derive(std.Json)
 pub struct PlanWord { pub t0: f64, pub text: str }
@@ -351,6 +402,7 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
             video: media_path(dir, t.id, t.video)
             camera: if t.camera.len() > 0 { media_path(dir, t.id, t.camera) } else { "" }
             start: c.start, len: c.end - c.start, speed: c.speed, volume: c.volume, clip: clip_box.clone()
+            crop: if c.crop.whole() { [] } else { [c.crop.x, c.crop.y, c.crop.w, c.crop.h] }
         })
     }
     let lines: Vec<PlanLine> = []

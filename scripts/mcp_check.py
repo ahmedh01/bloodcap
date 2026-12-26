@@ -39,6 +39,20 @@ assert timeline()["clips"][0]["clip"] == last
 for z in timeline()["zooms"]:
     if z["zoom"] in {x["zoom"] for x in timeline()["zooms"]}: tool("delete_zoom", project=pid, zoom=z["zoom"])
 tool("add_zoom", project=pid, **{"from": 2, "to": 2.8, "scale": 2.5, "x": 0.1, "y": 0.1})
+# Crops: every clip, some clips, one put back, and refusals that change nothing.
+crops = lambda: [(c["crop"]["x"], c["crop"]["w"]) for c in timeline()["clips"]]
+whole_look = tool("look", project=pid, seconds=0.5)["data"]
+tool("set_crop", project=pid, x=0.25, y=0.2, width=0.5, height=0.6)
+assert set(crops()) == {(0.25, 0.5)}, crops()
+assert tool("look", project=pid, seconds=0.5)["data"] != whole_look
+tool("set_crop", project=pid, clips=[last])
+assert crops()[0] == (0, 1) and set(crops()[1:]) == {(0.25, 0.5)}, crops()
+tool("set_crop", bad=True, project=pid, x=0.5)
+tool("set_crop", bad=True, project=pid, clips=[last, 9999], x=0, y=0, width=0.5, height=0.5)
+tool("set_crop", bad=True, project=pid, clips="all", x=0, y=0, width=0.5, height=0.5)
+assert crops()[0] == (0, 1), crops()
+tool("set_crop", project=pid)
+assert set(crops()) == {(0, 1)}, crops()
 # Words on screen.
 words = lambda: timeline()["words_on_screen"]
 tool("add_text", project=pid, **{"from": 0, "to": 1.2, "text": "Made by *an agent*", "place": "title"})
