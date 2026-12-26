@@ -31,6 +31,8 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   CGRect _area;
   uint32_t _windowId;
   int _pointerTick;
+  FILE *_keysFile; // opened by the first key worth keeping
+  int _fakeKey;
   BOOL _wasDown, _ownClick;
   size_t _w, _h;
   uint64_t _fakeFrame;
@@ -62,6 +64,8 @@ static CMTime HostNow(void) { return CMClockGetTime(CMClockGetHostTimeClock()); 
   if (_pointer) { dispatch_source_cancel(_pointer); _pointer = nil; }
   if (_fake) { dispatch_source_cancel(_fake); _fake = nil; }
   if (_pointerFile) { fclose(_pointerFile); _pointerFile = NULL; }
+  if ([_cfg[@"keys"] boolValue] && ![_cfg[@"synthetic"] boolValue]) BSPressOff();
+  if (_keysFile) { fclose(_keysFile); _keysFile = NULL; }
   if (_stream) { [_stream stopCaptureWithCompletionHandler:^(NSError *e) {}]; _stream = nil; }
   if (_camSession) {
     AVCaptureSession *s = _camSession; _camSession = nil;
@@ -280,6 +284,7 @@ static const double LOUD_STEP = 0.05;
       self->_stream = s;
       [self openCamera:self->_cfg[@"camera"]];
       [self openPointer];
+      [self openKeys];
       [s startCaptureWithCompletionHandler:^(NSError *e2) {
         if (e2) dispatch_async(self->_q, ^{ [self failWith:e2.localizedDescription]; });
       }];
@@ -341,6 +346,43 @@ static const double LOUD_STEP = 0.05;
   x = MIN(2, MAX(-1, x)); y = MIN(2, MAX(-1, y));
   uint32_t r[4] = {(uint32_t)(sec * 1e6), (uint32_t)((x + 1) * 1e6), (uint32_t)((y + 1) * 1e6), down};
   fwrite(r, sizeof r, 1, _pointerFile);
+}
+
+// ---- pressed keys: "seconds name" lines ----
+
+- (void)takeKey:(NSString *)name at:(CMTime)when {
+  CMTime t;
+  if (![self map:when to:&t]) return;
+  if (!_keysFile) _keysFile = fopen([_cfg[@"dir"] stringByAppendingPathComponent:@"keys.txt"].fileSystemRepresentation, "w");
+  if (!_keysFile) return;
+  fprintf(_keysFile, "%.3f %s\n", CMTimeGetSeconds(t), name.UTF8String);
+  fflush(_keysFile);
+}
+
+- (void)openKeys {
+  if (![_cfg[@"keys"] boolValue]) return;
+  pid_t only = 0;
+  if (_windowId) {
+    NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, _windowId));
+    only = [info.firstObject[(id)kCGWindowOwnerPID] intValue];
+  }
+  NSDictionary *mine = _cfg;
+  BSPressOn(only, ^(NSString *name, CMTime at) {
+    dispatch_async(self->_q, ^{ if (self->_cfg == mine) [self takeKey:name at:at]; });
+  });
+}
+
+// Typing, shortcuts and special keys, through the same sieve as real ones.
+- (void)fakeKeys:(double)s at:(CMTime)now {
+  static const struct { double t; uint16_t code; CGEventFlags flags; } script[] = {
+    {0.3, 4, 0}, {0.4, 32, kCGEventFlagMaskShift}, {0.5, 45, 0}, {0.6, 19, 0}, {0.7, 14, kCGEventFlagMaskAlternate}, {0.8, 49, 0}, {0.85, 51, 0}, // hU n2 é, space, delete
+    {1.0, 1, kCGEventFlagMaskCommand}, {1.1, 35, kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand}, // ⌘S, then our own pause
+    {1.8, 125, 0}, {2.0, 125, 0}, {2.1, 125, 0}, {2.6, 36, 0}}; // ↓ ↓ ↓ Return
+  while (_fakeKey < (int)(sizeof script / sizeof *script) && s >= script[_fakeKey].t) {
+    NSString *name = BSKeyName(script[_fakeKey].code, script[_fakeKey].flags, _cfg[@"layout"]);
+    _fakeKey++;
+    if (name) [self takeKey:name at:now];
+  }
 }
 
 // Our panel is left out of the picture, so a click on it (pause, stop) must not look like a click there.
@@ -441,6 +483,7 @@ static const double PRESS_AFTER = 0.08, PRESS_FOR = 0.12;
     CVPixelBufferRelease(px);
     if (self->_paused || self->_state != RecRunning) return;
     s = [self seconds];
+    if ([self->_cfg[@"keys"] boolValue]) [self fakeKeys:s at:now];
     if ([self->_cfg[@"led"] boolValue]) {
       CGPoint p = [self ledAt:s];
       [self writePointerX:p.x y:p.y down:self->_press && s >= self->_b + PRESS_AFTER && s < self->_b + PRESS_AFTER + PRESS_FOR at:s];
@@ -481,7 +524,7 @@ static const double PRESS_AFTER = 0.08, PRESS_FOR = 0.12;
   _skipped = kCMTimeZero;
   _resumeAt = _lastVideo = _lastSys = _lastMic = _lastCam = kCMTimeInvalid;
   _writer = _camWriter = nil; _video = _sys = _mic = _cam = nil;
-  _windowId = 0; _pointerTick = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0; _loud = [NSMutableData new]; _fresh = NO;
+  _windowId = 0; _pointerTick = 0; _fakeKey = 0; _wasDown = _ownClick = NO; _fakeFrame = 0; _heard = NO; _loudAt = 0; _loud = [NSMutableData new]; _fresh = NO;
   _ax = _bx = 0.5; _ay = _by = 0.55; _a = _b = 0; _press = NO;
   BSReplayForget();
   if ([cfg[@"synthetic"] boolValue]) [self openFake]; else [self openStream];
@@ -537,8 +580,9 @@ static BSRecorder *Rec(void) {
 }
 
 int32_t bs_rec_start(const uint8_t *json, size_t n) {
-  NSDictionary *cfg = BSJson(json, n);
+  NSMutableDictionary *cfg = [BSJson(json, n) mutableCopy];
   if (![cfg isKindOfClass:NSDictionary.class] || ![cfg[@"dir"] length]) return -1;
+  if ([cfg[@"synthetic"] boolValue] && [cfg[@"keys"] boolValue]) cfg[@"layout"] = BSKeyLayout();
   BSRecorder *r = Rec();
   __block int32_t rc = 0;
   dispatch_sync(r->_q, ^{
@@ -599,11 +643,14 @@ size_t bs_rec_status(uint8_t *out, size_t cap) {
 
 uint32_t bs_perm(uint32_t kind) {
   if (kind == 0) return CGPreflightScreenCaptureAccess() ? 1 : 0;
+  if (kind == 3) return CGPreflightListenEventAccess() ? 1 : 0;
   AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:kind == 1 ? AVMediaTypeAudio : AVMediaTypeVideo];
   return s == AVAuthorizationStatusAuthorized ? 1 : s == AVAuthorizationStatusNotDetermined ? 0 : 2;
 }
 void bs_perm_request(uint32_t kind) {
   if (kind == 0) { CGRequestScreenCaptureAccess(); return; }
+  if (kind == 3) { CGRequestListenEventAccess(); return; }
+  if (kind == 4) { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"]]; return; }
   [AVCaptureDevice requestAccessForMediaType:kind == 1 ? AVMediaTypeAudio : AVMediaTypeVideo completionHandler:^(BOOL ok) {}];
 }
 

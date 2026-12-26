@@ -226,6 +226,17 @@ priv fn side_look(p: Project, mut v: ui.View<Msg>) {
         dial(mut v, "capsize", "Size", percent(s.caption_size), s.caption_size, 0.02, 0.09) { x => Msg.Look { edit: .CaptionSize { v: x } } }
         if p.transcript().len() == 0 { say(mut v, "need", "Transcribe in the Words tab first.", 12.0, ui.FACE_REGULAR, MUTED) }
     }
+    if p.has_keys() {
+        heading(mut v, "h6", "Pressed keys")
+        flip(mut v, "keys", "Show pressed keys", s.keys, .Look { edit: .Keys })
+        if s.keys {
+            dial(mut v, "keysize", "Size", percent(s.keys_size), s.keys_size, 0.025, 0.12) { x => Msg.Look { edit: .KeysSize { v: x } } }
+            let places = key_places()
+            let at: u64 = 0
+            for i in 0..places.len() { if places[i] == s.keys_place { at = i } }
+            choice(mut v, "keyplace", ["↖", "↑", "↗", "↙", "↓", "↘"], at) { i => Msg.Look { edit: .KeysPlace { place: key_places()[i].clone() } } }
+        }
+    }
 }
 
 priv fn side_clip(a: App, mut v: ui.View<Msg>) {

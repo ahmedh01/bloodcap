@@ -12,6 +12,7 @@ pub struct Settings {
     pub mic_id: str = ""
     pub mic_name: str = ""
     pub system: bool = false
+    pub keys: bool = false
     pub camera: str = ""
     /// The part of the screen recorded last, offered again next time.
     pub area: Area = Area {}

@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 // Permissions and devices
-uint32_t bs_perm(uint32_t kind);          // 0 screen, 1 mic, 2 camera -> 0 unknown, 1 granted, 2 denied
-void     bs_perm_request(uint32_t kind);
+uint32_t bs_perm(uint32_t kind);          // 0 screen, 1 mic, 2 camera, 3 pressed keys -> 0 unknown, 1 granted, 2 denied
+void     bs_perm_request(uint32_t kind);  // 4 opens the settings for 3, which macOS asks about only once
 size_t   bs_sources(uint8_t *out, size_t cap); // JSON {displays, windows, cameras}; "" while still loading
 void     bs_sources_refresh(void);
 

@@ -22,7 +22,7 @@ static CIColor *Hex(NSString *h, CGFloat a) {
 @interface BSPlan : NSObject {
 @public
   NSDictionary *json;
-  NSArray *clips, *captions, *lines;
+  NSArray *clips, *captions, *lines, *keys;
   NSData *table;
   size_t frames;
   CGSize size;
@@ -206,6 +206,26 @@ static CIImage *Words(BSPlan *p, NSDictionary *line, BOOL title) {
   return img;
 }
 
+static CIImage *Keycap(BSPlan *p, NSString *name) {
+  NSString *key = [@"key " stringByAppendingString:name];
+  CIImage *hit = [p->text objectForKey:key];
+  if (hit) return hit;
+  CGFloat pt = MIN(p->size.width, p->size.height) * [p->json[@"keysSize"] doubleValue], padX = pt * 0.6, padY = pt * 0.32, line = MAX(1, pt * 0.05);
+  NSAttributedString *s = Styled(p, name, pt, NSFontWeightSemibold, 1);
+  CGSize b = s.size, box = CGSizeMake(ceil(MAX(b.width + padX * 2, b.height + padY * 2)), ceil(b.height + padY * 2)); // at least square, like a key
+  CIImage *img = Draw(box, ^(CGContextRef g) {
+    NSGraphicsContext *old = NSGraphicsContext.currentContext;
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:g flipped:NO];
+    NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(NSMakeRect(0, 0, box.width, box.height), line / 2, line / 2) xRadius:pt * 0.42 yRadius:pt * 0.42];
+    [[NSColor colorWithSRGBRed:0.07 green:0.015 blue:0.025 alpha:0.93] setFill]; [edge fill];
+    [[NSColor colorWithWhite:1 alpha:0.28] setStroke]; edge.lineWidth = line; [edge stroke];
+    [s drawInRect:NSMakeRect(0, padY, box.width, b.height)];
+    NSGraphicsContext.currentContext = old;
+  });
+  [p->text setObject:img forKey:key];
+  return img;
+}
+
 static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBufferRef cam) {
   CGSize S = p->size;
   CGFloat unit = MIN(S.width, S.height);
@@ -246,12 +266,14 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
     CIImage *ar = FitInto(p->arrow, CGRectMake(px - s * 0.075, py - s * 1.25 + s * 0.075, s, s * 1.25));
     out = [Faded(ar, f[F_CALPHA]) imageByCompositingOverImage:out];
   }
+  CGRect taken[3]; int took = 0; BOOL covered = NO; // where the camera, words and captions are, for the keys to keep clear of
   NSDictionary *cj = p->json[@"camera"];
   if (cam && [cj[@"show"] boolValue] && [clip[@"camera"] length]) {
     CIImage *ci = [CIImage imageWithCVPixelBuffer:cam];
     CGFloat side = unit * [cj[@"size"] doubleValue], m = unit * 0.045;
     NSInteger corner = [cj[@"corner"] integerValue]; // 0 bottom right, 1 bottom left, 2 top right, 3 top left
     CGRect r = CGRectMake(corner % 2 ? m : S.width - m - side, corner >= 2 ? S.height - m - side : m, side, side);
+    taken[took++] = r;
     CGRect e = ci.extent; CGFloat q = MIN(e.size.width, e.size.height);
     ci = [ci imageByCroppingToRect:CGRectMake((e.size.width - q) / 2, (e.size.height - q) / 2, q, q)];
     ci = [ci imageByApplyingTransform:CGAffineTransformMake(-1, 0, 0, 1, e.size.width, 0)]; // mirrored, as people expect to see themselves
@@ -274,6 +296,8 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
     CIImage *w = Words(p, l, title);
     CGFloat ww = w.extent.size.width, wh = w.extent.size.height, edge = S.height * (S.height > S.width ? 0.1 : 0.045);
     CGFloat y = title ? (S.height - wh) / 2 : top ? S.height - edge - wh : edge;
+    if (title) covered = YES;
+    else if (took < 2) taken[took++] = CGRectMake((S.width - ww) / 2, y, ww, wh);
     if (title) out = [Faded(p->background, a) imageByCompositingOverImage:out];
     y += (1 - in) * unit * (top ? 0.03 : -0.03); // slides in from its edge
     out = [Faded([w imageByApplyingTransform:CGAffineTransformMakeTranslation(round((S.width - ww) / 2), round(y))], a) imageByCompositingOverImage:out];
@@ -285,7 +309,27 @@ static CIImage *Compose(BSPlan *p, double t, CVPixelBufferRef screen, CVPixelBuf
     for (NSUInteger i = 0; i < w.count; i++) if (t >= [w[i][@"t0"] doubleValue]) active = (NSInteger)i;
     CIImage *ci = Caption(p, cap, active);
     CGFloat y = MAX(S.height * (S.height > S.width ? 0.17 : 0.06), low ? low + unit * 0.02 : 0);
+    if (took < 3) taken[took++] = CGRectMake((S.width - ci.extent.size.width) / 2, y, ci.extent.size.width, ci.extent.size.height);
     out = [[ci imageByApplyingTransform:CGAffineTransformMakeTranslation(round((S.width - ci.extent.size.width) / 2), round(y))] imageByCompositingOverImage:out];
+    break;
+  }
+  for (NSUInteger i = 0; i < p->keys.count && !covered; i++) {
+    NSDictionary *k = p->keys[i];
+    double t0 = [k[@"t0"] doubleValue], t1 = [k[@"t1"] doubleValue];
+    if (t < t0 || t >= t1) continue;
+    // One key that takes over from another is simply there; only the first fades in and the last fades out.
+    BOOL after = i > 0 && t0 - [p->keys[i - 1][@"t1"] doubleValue] < 0.001, before = i + 1 < p->keys.count && [p->keys[i + 1][@"t0"] doubleValue] - t1 < 0.001;
+    CGFloat a = MIN(after ? 1 : MIN(1, (t - t0) / 0.1), before || t1 > total - 0.05 ? 1 : MIN(1, (t1 - t) / 0.2));
+    CIImage *cap = Keycap(p, k[@"text"]);
+    NSString *place = k[@"place"];
+    BOOL top = [place hasPrefix:@"top"], left = [place hasSuffix:@"left"], right = [place hasSuffix:@"right"];
+    CGFloat side = unit * 0.045, edge = S.height * (S.height > S.width ? 0.1 : 0.045), gap = unit * 0.02;
+    CGRect r = {{0, 0}, cap.extent.size};
+    r.origin.x = left ? side : right ? S.width - side - r.size.width : (S.width - r.size.width) / 2;
+    r.origin.y = top ? S.height - edge - r.size.height : edge;
+    for (int go = 0; go < took; go++) for (int j = 0; j < took; j++) // moving clear of one can run into another
+      if (CGRectIntersectsRect(CGRectInset(taken[j], -gap / 2, -gap / 2), r)) r.origin.y = top ? CGRectGetMinY(taken[j]) - gap - r.size.height : CGRectGetMaxY(taken[j]) + gap;
+    out = [Faded([cap imageByApplyingTransform:CGAffineTransformMakeTranslation(round(r.origin.x), round(r.origin.y))], a) imageByCompositingOverImage:out];
     break;
   }
   return [out imageByCroppingToRect:canvas];
@@ -334,7 +378,7 @@ static BSPlan *MakePlan(const uint8_t *json, size_t n, const float *fr, size_t c
   NSDictionary *j = BSJson(json, n);
   if (![j isKindOfClass:NSDictionary.class]) return nil;
   BSPlan *p = [BSPlan new];
-  p->json = j; p->clips = j[@"clips"] ?: @[]; p->captions = j[@"captions"] ?: @[]; p->lines = j[@"lines"] ?: @[];
+  p->json = j; p->clips = j[@"clips"] ?: @[]; p->captions = j[@"captions"] ?: @[]; p->lines = j[@"lines"] ?: @[]; p->keys = j[@"keys"] ?: @[];
   p->table = [NSData dataWithBytes:fr length:count * sizeof(float)];
   p->frames = count / BS_STRIDE;
   CGFloat w = [j[@"w"] doubleValue], h = [j[@"h"] doubleValue];

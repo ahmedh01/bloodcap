@@ -85,6 +85,8 @@ pub struct RecConfig {
     pub mic_id: str = ""
     pub system: bool = false
     pub camera: str = ""
+    /// Note shortcuts and special keys, to show them. Never typing.
+    pub keys: bool = false
     /// An agent moves the drawn mouse with `rec_mouse`, and the real one is ignored.
     pub led: bool = false
     /// Synthetic picture instead of the screen, for tests.
@@ -274,6 +276,7 @@ pub fn finished_take(dir: str, id: str, name: str) -> Take needs { Engine, std.s
     Take {
         id: id.clone(), name: name.clone(), video: video.clone(), camera: if camera is .Some(_) { "camera.mov" } else { "" }
         pointer: if video == "screen.mov" { "pointer.bin" } else { "" }, duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks
+        keys: parse_keys(std.sys.Fs.read_text(media_path(dir, id, "keys.txt")) ?? "")
     }
 }
 

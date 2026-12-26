@@ -1,0 +1,64 @@
+/// The keys somebody pressed while recording, and when the edited video shows them.
+/// `native/press.m` decides which keys are kept at all: never ordinary typing.
+namespace studio
+
+/// A key or shortcut as it is shown, at a second of its take.
+@derive(std.Json, Eq)
+pub struct Key { pub t: f64, pub text: str }
+
+/// How long a key stays on the screen, in timeline seconds, so it can be read at any speed.
+priv const KEY_FOR: f64 = 1.2
+
+/// Where keys can be shown, in the order the Look tab offers them.
+pub fn key_places() -> Vec<str> { ["top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right"] }
+
+/// Reads the recorder's `keys.txt`: a second, a space and the key on each line. A crash can cut the last one short.
+pub fn parse_keys(text: str) -> Vec<Key> {
+    let out: Vec<Key> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != '\n' { continue }
+        let line = text[from..i].clone()
+        from = i + 1
+        for j in 0..line.len() {
+            if line.byte(j) != ' ' { continue }
+            let t: Option<f64> = (try std.num.parse_f64(line[..j])).ok()
+            if t is .Some(x) { if j + 1 < line.len() { out.push(Key { t: x, text: line[j + 1..].clone() }) } }
+            break
+        }
+    }
+    out
+}
+
+pub fn Project.has_keys(p: Project) -> bool {
+    for t in p.takes { if t.keys.len() > 0 { return true } }
+    false
+}
+
+/// Every key as the edited timeline shows it, one at a time. The same key again soon counts up: `↓ ×3`.
+pub fn Project.shown_keys(p: Project) -> Vec<PlanLine> {
+    let out: Vec<PlanLine> = []
+    let (last, count): (str, u64) = ("", 0)
+    let at: f64 = 0.0
+    for i in 0..p.clips.len() {
+        let c = p.clips[i]
+        // A key may stay over a cut in its own recording, but not run on into another one.
+        let stop = at + c.length()
+        let j = i + 1
+        while j < p.clips.len() && p.clips[j].take == c.take { stop += p.clips[j].length(); j += 1 }
+        if p.take_index(c.take) is .Some(ti) {
+            for k in p.takes[ti].keys {
+                if k.t < c.start || k.t >= c.end { continue }
+                let t0 = at + (k.t - c.start) / c.speed
+                let n = out.len()
+                let near = n > 0 && t0 < out[n - 1].t1
+                if near { out[n - 1].t1 = t0 }
+                count = if near && last == k.text { count + 1 } else { 1 }
+                last = k.text.clone()
+                out.push(PlanLine { t0, t1: std.num.min<f64>(t0 + KEY_FOR, stop), text: if count > 1 { "$last ×$count" } else { last.clone() }, place: p.style.keys_place.clone() })
+            }
+        }
+        at += c.length()
+    }
+    out
+}

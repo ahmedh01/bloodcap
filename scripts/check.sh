@@ -10,6 +10,9 @@ dur() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1"; }
 near() { awk -v a="$1" -v b="$2" -v t="$3" 'BEGIN{d=a-b;if(d<0)d=-d;exit !(d<=t)}' || { echo "FAIL $4: got $1, want $2"; exit 1; }; echo "ok   $4 ($1 s)"; }
 near "$(dur "$P/takes/take-1/screen.mov")" 5.5 0.25 "a 1.5 s pause is left out"
 near "$(dur "$P/takes/take-2/screen.mov")" 3.0 0.25 "a second clip records"
+# The made-up recording also types a word, an accent, a space and a delete, and pauses. None of that may be kept.
+[ "$(cut -d' ' -f2- "$P/takes/take-1/keys.txt" | tr '\n' ' ')" = "⌘S ↓ ↓ ↓ Return " ] || { echo "FAIL kept the wrong keys:"; cat "$P/takes/take-1/keys.txt"; exit 1; }
+echo "ok   shortcuts and special keys are kept, and typing is not"
 cp -R "$BLOODCAP_HOME" "$T/for-ui"; cp -R "$BLOODCAP_HOME" "$T/for-agent"; mkdir -p "$T/ui"
 # These share nothing but the binary, so they run side by side.
 pids=""

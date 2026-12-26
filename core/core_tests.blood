@@ -421,3 +421,27 @@ test "words and zooms run on across a cut wait" {
     p.remove_line(id)?
     assert p.shown_lines().len() == 0
 }
+
+test "pressed keys are read back, and a line cut short is left out" {
+    let k = parse_keys("0.500 ⌘S\nbad\n1.250 Page Down\n2.0 ⌘")
+    assert k.len() == 2
+    assert close(k[0].t, 0.5) && k[0].text == "⌘S" && k[1].text == "Page Down"
+}
+
+test "pressed keys follow the cuts and speed, count up, and stop where another recording starts" {
+    let p = Project { name: "t" }
+    let t = a_take("a", 10.0)
+    t.keys = [Key { t: 1.0, text: "⌘S" }, Key { t: 4.0, text: "↓" }, Key { t: 4.4, text: "↓" }, Key { t: 6.0, text: "Tab" }, Key { t: 9.8, text: "Esc" }]
+    let _ = p.add_take(move t, .None)?
+    let _ = p.add_take(a_take("b", 4.0), .None)?
+    p.cut_range(5.5, 6.5)? // takes Tab with it
+    p.set_speed(p.clips[0].id, 2.0)?
+    let k = p.shown_keys()
+    assert k.len() == 4
+    assert k[0].text == "⌘S" && close(k[0].t0, 0.5) && close(k[0].t1, 1.7)
+    assert k[1].text == "↓" && close(k[1].t1, 2.2)
+    assert k[2].text == "↓ ×2" && close(k[2].t0, 2.2) && close(k[2].t1, 3.4)
+    assert k[3].text == "Esc" && close(k[3].t1, p.clip_start(2))
+    p.style.keys = false
+    assert make_plan(p, "", 1080, 60).keys.len() == 0
+}

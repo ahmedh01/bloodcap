@@ -19,7 +19,7 @@ priv fn demo(name: str) -> str needs { Engine, std.sys.Host } fails { EditError 
     for part in 0..2u64 {
         let p = load(dir)?
         let id = new_take_id(dir, p)
-        let cfg = RecConfig { dir: "$dir/takes/$id", synthetic: true, label: if part == 0 { "First recording" } else { "Added later" }, hue: if part == 0 { 350 } else { 210 } }
+        let cfg = RecConfig { dir: "$dir/takes/$id", synthetic: true, keys: true, label: if part == 0 { "First recording" } else { "Added later" }, hue: if part == 0 { 350 } else { 210 } }
         if Engine.rec_start(std.json.encode<RecConfig>(cfg)) != 0 { fail EditError { message: "The recorder is busy." } }
         nap(3000)
         if part == 0 {

@@ -291,6 +291,8 @@ pub struct Plan {
     pub clips: Vec<PlanClip>
     pub captions: Vec<PlanCaption>
     pub lines: Vec<PlanLine>
+    pub keys: Vec<PlanLine>
+    pub keysSize: f64
 }
 
 pub struct Backdrop { pub name: str, pub colors: Vec<str> }
@@ -361,6 +363,7 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
         radius: p.style.radius, shadow: p.style.shadow, cursor: p.style.cursor, captionSize: p.style.caption_size
         camera: PlanCamera { show: p.style.camera, round: p.style.camera_round, corner: p.style.camera_corner, size: p.style.camera_size }
         clips: move clips, lines: move lines
+        keys: if p.style.keys { p.shown_keys() } else { [] }, keysSize: p.style.keys_size
         captions: if p.style.captions { phrases(p.transcript(), if tall { 3 } else { 6 }, if tall { 18 } else { 36 }) } else { [] }
     }
 }

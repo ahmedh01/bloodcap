@@ -50,6 +50,9 @@ assert words() == []
 tool("mouse_to", bad=True, x=0.5, y=0.5)  # the app is not open
 tool("cut_waits", project=pid)
 tool("set_style", project=pid, aspect="9:16", framing="fill", background="midnight")
+tool("set_style", bad=True, project=pid, keys_place="middle")
+tool("set_style", project=pid, keys_place="top-right", keys_size=9)
+assert (timeline()["style"]["keys_place"], timeline()["style"]["keys_size"]) == ("top-right", 0.12)
 png = base64.b64decode(tool("look", project=pid, seconds=2.4)["data"])
 assert png[:4] == b"\x89PNG" and int.from_bytes(png[16:20], "big") < int.from_bytes(png[20:24], "big"), "expected a tall picture"
 open(os.path.join(sys.argv[2], "look.png"), "wb").write(png)

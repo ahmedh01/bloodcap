@@ -203,7 +203,7 @@ priv fn panel_spot() -> ui.app.Point needs { Engine } {
 }
 
 priv fn App.keep_settings(a: App) needs { std.sys.Fs, std.sys.Env } {
-    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, mic_id: a.cfg.mic_id.clone(), mic_name: a.mic_name.clone(), system: a.cfg.system, camera: a.cfg.camera.clone(), area: a.area })
+    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, mic_id: a.cfg.mic_id.clone(), mic_name: a.mic_name.clone(), system: a.cfg.system, keys: a.cfg.keys, camera: a.cfg.camera.clone(), area: a.area })
 }
 
 priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Engine, std.sys.Host } fails { EditError } {
@@ -242,7 +242,7 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
         }
         if a.now_ns >= r.begin_ns {
             mark_unfiled(r.dir, r.id)
-            let cfg = RecConfig { dir: "${r.dir}/takes/${r.id}", display: if a.use_area { a.area.display } else { a.cfg.display }, window: if a.use_area { 0 } else { a.cfg.window }, area: if a.use_area { a.area } else { Area {} }, ..a.cfg.clone() }
+            let cfg = RecConfig { dir: "${r.dir}/takes/${r.id}", display: if a.use_area { a.area.display } else { a.cfg.display }, window: if a.use_area { 0 } else { a.cfg.window }, area: if a.use_area { a.area } else { Area {} }, keys: a.cfg.keys && !r.by_agent, ..a.cfg.clone() }
             if Engine.rec_start(std.json.encode<RecConfig>(cfg)) != 0 { Engine.rec_cool(); a.tell("The recorder is busy."); return }
             r.begun = true
         }
@@ -579,6 +579,12 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             }
         }
         .AskScreen => Engine.perm_request(0u32)
+        .UseKeys => {
+            a.cfg.keys = !a.cfg.keys
+            if a.cfg.keys && Engine.perm(3u32) != 1u32 { Engine.perm_request(3u32) }
+            a.keep_settings()
+        }
+        .OpenKeySettings => Engine.perm_request(4u32)
         .AgentsRecord => {
             a.agents_record = !a.agents_record
             a.keep_settings()
@@ -761,6 +767,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         note_error(mut a, bad)
     }
     if a.toast.len() > 0 && a.now_ns > a.toast_until { a.toast = "" }
+    if a.sheet is .Record && a.cfg.keys { a.keys_ok = Engine.perm(3u32) == 1u32 }
     if a.sheet is .Record && a.sources is .None && a.screen_ok {
         if sources() is .Some(s) {
             if a.cfg.display == 0 && a.cfg.window == 0 && s.displays.len() > 0 { a.cfg.display = s.displays[0].id }
@@ -868,6 +875,7 @@ priv fn App.start(mut a: App) needs { std.sys.Host } {
     a.cfg.mic_id = s.mic_id.clone()
     a.mic_name = s.mic_name.clone()
     a.cfg.system = s.system
+    a.cfg.keys = s.keys
     a.cfg.camera = s.camera.clone()
     a.area = s.area
     a.film = (std.sys.Env.var("BLOODCAP_FILM") ?? "") == "1"
@@ -1032,6 +1040,8 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         if a.sheet is .Record {
             // Stand-ins for what macOS lists once it allows screen recording.
             a.screen_ok = true
+            a.cfg.keys = true
+            a.keys_ok = false // the taller of the two
             a.sources = .Some(Sources {
                 displays: [Source { id: 1, name: "Display 1", w: 1728, h: 1117 }]
                 windows: [Source { id: 7, name: "Safari", title: "Client dashboard, a page with quite a long title", w: 1400, h: 900 }, Source { id: 8, name: "Xcode", title: "main.blood", w: 1400, h: 900 }]

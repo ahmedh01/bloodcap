@@ -46,6 +46,7 @@ pub struct Take {
     pub zooms: Vec<Zoom> = []
     pub words: Vec<Word> = []
     pub lines: Vec<Line> = []
+    pub keys: Vec<Key> = []
 }
 
 /// A stretch of a take placed on the timeline. Clips play in list order with no gaps.
@@ -76,6 +77,11 @@ pub struct Style {
     pub camera_size: f64 = 0.24
     pub captions: bool = false
     pub caption_size: f64 = 0.045
+    /// Show the keys that were pressed, if the recording has them.
+    pub keys: bool = true
+    pub keys_size: f64 = 0.05
+    /// One of `key_places()`.
+    pub keys_place: str = "bottom"
 }
 
 @derive(std.Json, Eq)

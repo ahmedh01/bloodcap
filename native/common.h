@@ -13,6 +13,11 @@ void BSReplayForget(void);
 void BSReplaySound(CMSampleBufferRef sb, double at);
 BOOL BSReplayPicture(CVPixelBufferRef px, double at);
 void BSMicHeard(float peak); // any thread
+// Pressed keys to show. BSKeyName gives nil for everything that must not be kept, such as typing
+NSData *BSKeyLayout(void); // main thread
+NSString *BSKeyName(uint16_t code, CGEventFlags flags, NSData *layout); // any thread
+void BSPressOn(pid_t only, void (^heard)(NSString *name, CMTime at)); // only this app's keys, or 0 for all. Calls back on the main thread
+void BSPressOff(void);
 extern _Atomic long BSOutlineWindow; // window number of the outline around a recorded area
 
 static inline NSString *BSStr(const uint8_t *p, size_t n) {

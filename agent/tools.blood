@@ -35,7 +35,7 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "add_zoom", about: "Zoom in for a stretch of time. It must stay inside one recording, but may run across cuts in it. Give x and y to hold on a spot; leave them out to follow the pointer.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${num("scale", "1.1 to 5, default 1.8")}${num("x", "0 is the left edge of the picture, 1 the right")}${num("y", "0 is the top, 1 the bottom")}", needed: "[\"project\",\"from\",\"to\"]" }
         Tool { name: "delete_zoom", about: "Remove one zoom.", props: "$P${num("zoom", "Zoom id")}", needed: "[\"project\",\"zoom\"]" }
         Tool { name: "auto_zoom", about: "Replace all zooms with ones placed where the user clicked.", props: "$P${num("scale", "1.1 to 5, default 1.8")}", needed: "[\"project\"]" }
-        Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}", needed: "[\"project\"]" }
+        Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}${flag("keys", "Show the shortcuts and special keys that were pressed, if the recording has them")}${num("keys_size", "0.025 to 0.12")}${word("keys_place", "top-left, top, top-right, bottom-left, bottom or bottom-right")}", needed: "[\"project\"]" }
         Tool { name: "add_text", about: "Show words on screen for a stretch of time, inside one recording. Put *stars* around words to colour them. Words slide in, so leave them up for at least 2 seconds.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${word("text", "Short: it should fit on one line. In a title, | starts a smaller second line")}${word("place", "bottom (default), top, or title for a full card that covers the picture")}", needed: "[\"project\",\"from\",\"to\",\"text\"]" }
         Tool { name: "delete_text", about: "Remove words from the screen.", props: "$P${num("id", "From words_on_screen in get_timeline")}", needed: "[\"project\",\"id\"]" }
         Tool { name: "cut_waits", about: "Cut the stretches where nothing on the screen changes and the mouse rests, such as the time an agent spends thinking. Do this before adding zooms and words.", props: "$P${num("keep", "Seconds of each still stretch to leave in. Default 0.7")}", needed: "[\"project\"]" }
@@ -174,6 +174,12 @@ priv fn restyle(mut p: Project, a: std.json.Cursor) fails { EditError } {
         s.captions = x
     }
     if opt_num(a, "caption_size")? is .Some(x) { s.caption_size = std.num.clamp<f64>(x, 0.02, 0.09) }
+    if opt_flag(a, "keys")? is .Some(x) { s.keys = x }
+    if opt_num(a, "keys_size")? is .Some(x) { s.keys_size = std.num.clamp<f64>(x, 0.025, 0.12) }
+    if opt_text(a, "keys_place")? is .Some(x) {
+        if !key_places().contains(x) { fail EditError { message: "keys_place must be top-left, top, top-right, bottom-left, bottom or bottom-right." } }
+        s.keys_place = x.clone()
+    }
     p.style = move s
 }
 

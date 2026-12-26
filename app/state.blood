@@ -25,6 +25,9 @@ pub enum StyleEdit {
     CameraSize { v: f64 }
     Captions
     CaptionSize { v: f64 }
+    Keys
+    KeysSize { v: f64 }
+    KeysPlace { place: str }
 }
 
 pub enum Msg {
@@ -89,6 +92,9 @@ pub enum Msg {
     AutoZoom
     Transcribe { again: bool }
     AskScreen
+    /// Show the keys I press. macOS is asked the first time it is turned on.
+    UseKeys
+    OpenKeySettings
     Record
     PauseRecord
     StopRecord
@@ -275,6 +281,8 @@ pub struct App {
     pub sheet: Sheet = .Closed
     pub sources: Option<Sources> = .None
     pub screen_ok: bool = true
+    /// macOS lets us see key presses.
+    pub keys_ok: bool = true
     /// Microphones connected now, and the name of the chosen one, which may not be.
     pub mics: Mics = Mics {}
     pub mic_name: str = ""
@@ -497,13 +505,16 @@ priv fn set_style(mut s: Style, e: StyleEdit) {
         .CameraSize { v } => s.camera_size = v
         .Captions => s.captions = !s.captions
         .CaptionSize { v } => s.caption_size = v
+        .Keys => s.keys = !s.keys
+        .KeysSize { v } => s.keys_size = v
+        .KeysPlace { place } => s.keys_place = place.clone()
     }
 }
 
 priv fn style_key(e: StyleEdit) -> str {
     match e {
         .Padding { .. } => "padding", .Radius { .. } => "radius", .Shadow { .. } => "shadow", .Cursor { .. } => "cursor"
-        .CameraSize { .. } => "camera size", .CaptionSize { .. } => "caption size"
+        .CameraSize { .. } => "camera size", .CaptionSize { .. } => "caption size", .KeysSize { .. } => "keys size"
         _ => ""
     }
 }

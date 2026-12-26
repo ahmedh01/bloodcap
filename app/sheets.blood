@@ -50,9 +50,10 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
             }
             return
         }
+        let ask_keys = a.cfg.keys && !a.keys_ok && !a.mic_list // the smallest window has no room for both
         heading(mut v, "h1", "What to record")
         if a.sources is .Some(s) {
-            v.scroll("list", ui.Box { h: .Fixed { pt: if a.mic_list { 62.0 } else { 150.0 } }, gap: 6.0 }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fixed { pt: if a.mic_list { 62.0 } else if ask_keys { 108.0 } else { 150.0 } }, gap: 6.0 }) { mut v =>
                 for i in 0..s.displays.len() {
                     let d = s.displays[i]
                     pick_row(mut v, i, "display", d.name, "${d.w} x ${d.h}", !a.use_area && a.cfg.window == 0 && a.cfg.display == d.id, .UseDisplay { id: d.id })
@@ -73,7 +74,17 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
             }
         } else { say(mut v, "wait", "Looking for screens and windows...", 13.0, ui.FACE_REGULAR, MUTED) }
         mic_row(a, mut v)
-        flip(mut v, "sys", "Sound from the Mac", a.cfg.system, .UseSystem)
+        v.row("also", ui.Box { gap: 28.0 }) { mut v =>
+            v.col("left", ui.Box { w: .Fill }) { mut v => flip(mut v, "sys", "Sound from the Mac", a.cfg.system, .UseSystem) }
+            v.col("right", ui.Box { w: .Fill }) { mut v => flip(mut v, "press", "Show shortcuts I press", a.cfg.keys, .UseKeys) }
+        }
+        if ask_keys {
+            v.row("allow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                say(mut v, "why", "Allow Input Monitoring, then reopen $PRODUCT.", 12.0, ui.FACE_MEDIUM, BRIGHT)
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                press(mut v, "open", "gearshape", "Open Settings", true, .Fixed { pt: 140.0 }, 28.0, .Quiet, .OpenKeySettings)
+            }
+        }
         if a.p.clips.len() > 0 {
             heading(mut v, "h3", "Where it goes")
             choice(mut v, "where", ["At the end", "At the playhead (${clock(a.playhead)})"], if a.at_playhead { 1 } else { 0 }) { i => Msg.AtPlayhead { on: i == 1 } }
