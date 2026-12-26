@@ -380,6 +380,14 @@ pub struct App {
     pub film: bool = false
 }
 
+/// Nothing is lost, and nobody is interrupted, if the app closes now and opens again.
+pub fn App.restful(a: App) -> bool {
+    !a.at_work() && !a.unsaved && !a.playing && !a.quitting && a.todo.len() == 0 && a.toast.len() == 0 && a.sheet is .Closed && a.drag is .None && a.framer is .None && a.doom is .None
+}
+
+/// Doing something that takes a while and must be let finish.
+pub fn App.at_work(a: App) -> bool { a.rec is .Some(_) || a.picking || a.exporting is .Some(_) || a.hearing.len() > 0 }
+
 pub fn App.new() -> App { App { p: Project { name: "" } } }
 
 pub fn App.tell(mut a: App, text: str) {

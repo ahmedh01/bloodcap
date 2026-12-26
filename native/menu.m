@@ -95,6 +95,7 @@ void bs_menu_set(const uint8_t *json, size_t n) {
 uint32_t bs_menu_next(void) {
   if (!g_item) return 0;
   CatchQuitAndReopen(); // the delegate comes with the first window
+  BSPlaceWindow();
   NSRect r = g_item.button.window.frame;
   CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
   os_unfair_lock_lock(&g_spotLock);

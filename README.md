@@ -23,6 +23,10 @@ Then, in a copy of this repository:
 scripts/install.sh && open /Applications/BloodCap.app
 ```
 
+To update, run it again. An open BloodCap closes and opens again on the same project once it is idle; undo starts
+afresh. If it is recording or exporting, the script waits for up to two minutes first. AI agents move on to the new
+version without a new session.
+
 To try a build without installing it, run `scripts/bundle.sh`, which makes `build/BloodCap.app`.
 
 macOS asks for Screen Recording the first time you

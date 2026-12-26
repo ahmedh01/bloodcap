@@ -58,7 +58,7 @@ pub fn handle(line: str) -> Option<str> needs { Engine, std.sys.Host } {
         if method == "initialize" {
             let asked = if m.opt_field("params")? is .Some(q) { q.str_or("protocolVersion", "")? } else { "" }
             let version = if asked == "2024-11-05" || asked == "2025-03-26" || asked == "2025-06-18" { asked } else { "2025-06-18" }
-            return .Some(result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodcap\",\"version\":\"0.1.0\"},\"instructions\":${std.json.encode<str>(GUIDE)}}"))
+            return .Some(result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"bloodcap\",\"version\":\"0.1.0\"},\"instructions\":${std.json.encode<str>(GUIDE)}}"))
         }
         if method == "ping" { return .Some(result(id, "{}")) }
         if method == "tools/list" { return .Some(result(id, tool_list())) }
@@ -67,9 +67,13 @@ pub fn handle(line: str) -> Option<str> needs { Engine, std.sys.Host } {
     } catch { e => .Some(failure(id, if id == "null" { -32700 } else { -32602 }, "The message could not be read: $e")) }
 }
 
-pub fn serve_mcp() needs { Engine, std.sys.Host } fails { std.sys.IoError } {
+/// `updated` when it was an older version until a moment ago, in the middle of a session.
+pub fn serve_mcp(updated: bool) needs { Engine, std.sys.Host } fails { std.sys.IoError } {
     let held = std.bytes.Bytes.new()
     let seen: u64 = 0
+    // The agent was told to ask again about an export, which only this process knows about.
+    let owes = false
+    if updated { std.sys.Stdio.write_out(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n"))? }
     loop {
         while seen < held.len() && held.byte(seen) != '\n' { seen += 1 }
         if seen < held.len() {
@@ -77,10 +81,19 @@ pub fn serve_mcp() needs { Engine, std.sys.Host } fails { std.sys.IoError } {
             held.consume(seen + 1)
             seen = 0
             if line.trim().len() == 0 { continue }
-            if handle(line) is .Some(reply) { std.sys.Stdio.write_out(std.bytes.of_str("$reply\n"))? }
+            if handle(line) is .Some(reply) {
+                if line.contains("export_") { owes = reply.contains(ASK_AGAIN) }
+                std.sys.Stdio.write_out(std.bytes.of_str("$reply\n"))?
+            }
             continue
         }
         if held.len() > LINE_CAP { return }
+        // Between two messages nothing is lost by turning into a newly installed version.
+        while held.len() == 0 {
+            if !owes && Engine.newer() == 1u32 { Engine.become_newer() }
+            if Engine.input_waits(2000u32) == 1u32 { break }
+        }
+        if held.len() == 0 && !owes && Engine.newer() == 1u32 { Engine.become_newer() }
         if std.sys.Stdio.read_in(mut held)? == 0 { break }
     }
     // The client is gone, but an export it started should still finish.

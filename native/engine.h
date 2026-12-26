@@ -95,3 +95,12 @@ uint32_t bs_menu_next(void);   // the oldest choice not yet handed over, 0 none.
 uint32_t bs_screen_here(void); // the display the pointer is on
 void     bs_front(void);       // brings the open window to the front
 void     bs_pump(double seconds); // serves the main run loop when no window does
+
+// Moving on to a newly installed version
+uint32_t bs_newer(void); // 1 when another version was installed since this one started
+uint32_t bs_input_waits(uint32_t ms); // 1 as soon as stdin has something to read or is closed, 0 after ms without
+void     bs_become(void); // the agent's helper turns into the new version, with the same stdin and stdout. Returns only if it fails
+int32_t  bs_reopen(uint32_t front); // opens the app again as soon as this one has quit; 0 when that is arranged
+double   bs_untouched(void); // seconds since the user last used the mouse or keyboard in this app
+size_t   bs_window_place(uint8_t *out, size_t cap); // JSON {x, y, w, h, front} of the main window; no width without one
+void     bs_window_put(double x, double y, double w, double h);

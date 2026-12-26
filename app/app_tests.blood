@@ -382,3 +382,27 @@ test "the plain picture is shown only while a box is drawn, and is never what is
     a.on(.BoxDrop)
     assert a.on_screen() == was && a.stale
 }
+
+test "an update waits for a quiet moment" {
+    let a = App.new()
+    assert a.restful()
+    a.exporting = .Some(0.5)
+    assert !a.restful() && a.at_work()
+    a.exporting = .None
+    a.hearing = "take-1"
+    assert !a.restful() && a.at_work()
+    a.hearing = ""
+    a.unsaved = true
+    assert !a.restful() && !a.at_work()
+    a.unsaved = false
+    a.sheet = .Record
+    assert !a.restful()
+    a.sheet = .Closed
+    a.playing = true
+    assert !a.restful()
+    a.playing = false
+    a.tell("Exported.")
+    assert !a.restful()
+    a.toast = ""
+    assert a.restful()
+}

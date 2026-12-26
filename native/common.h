@@ -7,6 +7,7 @@
 #include "engine.h"
 
 BOOL BSOverMenuIcon(CGPoint p); // any thread
+void BSPlaceWindow(void); // puts the main window where bs_window_put said, once there is one
 float BSPeak(CMSampleBufferRef sb);
 // What "Redo that" plays and shows. Seconds are recorded ones
 void BSReplayForget(void);

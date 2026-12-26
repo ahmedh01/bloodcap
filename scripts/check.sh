@@ -27,6 +27,7 @@ for t in 0.3 2.2 4.6 7.4; do ./build/bloodcap still Pause-Test $t "$T/still-$t.p
   exec ./build/bloodcap ui-check "$T/ui"
 ) & pids="$pids $!"
 python3 scripts/mcp_check.py build/bloodcap "$T/for-agent" & pids="$pids $!"
+python3 scripts/update_check.py build/bloodcap "$T/update" "$BLOODCAP_HOME" & pids="$pids $!"
 ./build/bloodcap silence-check "$T/silence" & pids="$pids $!"
 mkdir -p "$T/redo-trash"
 BLOODCAP_HOME="$T/redo" BLOODCAP_TRASH="$T/redo-trash" ./build/bloodcap redo-check Redo & pids="$pids $!"

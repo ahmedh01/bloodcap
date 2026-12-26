@@ -66,6 +66,13 @@ pub extern service Engine {
     fn screen_here() -> u32 = "bs_screen_here"
     fn front() = "bs_front"
     fn pump(seconds: f64) = "bs_pump"
+    fn newer() -> u32 = "bs_newer"
+    fn input_waits(ms: u32) -> u32 = "bs_input_waits"
+    fn become_newer() = "bs_become"
+    fn reopen(front: u32) -> i32 = "bs_reopen"
+    fn untouched() -> f64 = "bs_untouched"
+    fn window_place(mut out: [u8]) -> u64 = "bs_window_place"
+    fn window_put(x: f64, y: f64, w: f64, h: f64) = "bs_window_put"
 }
 
 /// Part of a display, in points from its top left. No width means none.
@@ -186,6 +193,16 @@ pub fn area_choice() -> Option<Area> needs { Engine } {
     let n = Engine.area_poll(mut b.slice_mut(0, 4096))
     if n == 0 { return .None }
     .Some(std.json.decode<Area>(to_text(mut b, n)) ?? Area {})
+}
+
+/// Where the main window is, in macOS's own coordinates. No width means it is closed.
+@derive(std.Json)
+pub struct Place { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0, pub front: bool = false }
+
+pub fn window_place() -> Place needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.window_place(mut b.slice_mut(0, 4096))
+    std.json.decode<Place>(to_text(mut b, n)) ?? Place {}
 }
 
 pub fn show_outline(a: Area) needs { Engine } { Engine.area_outline(a.display.to_u32(), a.x, a.y, a.w, a.h) }

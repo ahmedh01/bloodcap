@@ -715,7 +715,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
 
 priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std.sys.Host } {
     try {
-        if a.picking && q.verb != "status" { fail EditError { message: "The user is choosing an area to record." } }
+        if a.picking && q.verb != "status" && q.verb != "update" { fail EditError { message: "The user is choosing an area to record." } }
         if q.dir.len() > 0 && q.dir != a.dir {
             if a.rec is .Some(_) { fail EditError { message: "The app is busy recording." } }
             a.save()
@@ -728,6 +728,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
             if d.hearing.len() == 0 && a.hearing.len() == 0 { a.listen(mut d, false) }
             return Answer { ok: true, text: if d.hearing.len() > 0 { "Listening." } else { a.toast.clone() } }
         }
+        if q.verb == "update" { return Answer { ok: true, text: "", busy: a.at_work() || d.hearing.len() > 0 } }
         if q.verb == "status" {
             if a.hearing.len() > 0 || d.hearing.len() > 0 { return Answer { ok: true, busy: true, text: "Transcribing." } }
             if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.kept())}." } else { "Recording, ${clock(r.kept())} so far.${if r.silent { " The microphone is making no sound." } else { "" }}" } } }
@@ -767,6 +768,28 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
         if q.verb == "stop" { a.perform(mut d, .StopRecord)?; return Answer { ok: true, text: "Stopping." } }
         fail EditError { message: "Unknown request ${q.verb}." }
     } catch { e => Answer { ok: false, text: e.message.clone() } }
+}
+
+/// Closes and opens again once a new version is installed, in a quiet moment.
+priv fn App.move_on(mut a: App, d: Desk) needs { Engine, std.sys.Host } {
+    if Engine.newer() == 0u32 || !a.restful() || d.hearing.len() > 0 || Engine.untouched() < 3.0 { return }
+    let place = window_place()
+    let front = place.front && a.shown
+    keep_resume(Resume { dir: a.dir.clone(), playhead: a.playhead, shown: a.shown, place: move place })
+    if Engine.reopen(if front { 1u32 } else { 0u32 }) == 0 { a.quitting = true }
+}
+
+/// Carries on where the version before this one stopped.
+priv fn App.resume(mut a: App) needs { Engine, std.sys.Host } {
+    let .Some(r) = take_resume() else { return }
+    if r.dir.len() > 0 {
+        a.open(r.dir)
+        a.playhead = std.num.min<f64>(r.playhead, a.p.duration())
+    }
+    a.shown = r.shown
+    a.now_ns = mono_ns()
+    if r.place.w > 0.0 { Engine.window_put(r.place.x, r.place.y, r.place.w, r.place.h) }
+    a.tell("$PRODUCT is up to date.")
 }
 
 /// One turn of everything that is not drawing. Returns a new video frame, or 0.
@@ -827,7 +850,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         let menu = std.json.encode<MenuLook>(a.menu())
         if menu != d.menu { Engine.menu_set(menu); d.menu = move menu }
     }
-    if a.now_ns >= d.next_beat { d.next_beat = a.now_ns + SECOND; beat() }
+    if a.now_ns >= d.next_beat { d.next_beat = a.now_ns + SECOND; beat(); a.move_on(d) }
     if a.dir.len() == 0 { return 0 }
     if a.stale && a.drag is .None && a.now_ns >= d.last_load + SECOND / 25 { a.refresh(mut d) }
     if a.playing || a.now_ns < d.hot_until {
@@ -902,6 +925,7 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
     let a = App.new()
     let d = Desk {}
     a.start()
+    a.resume()
     Engine.menu_open()
     while r.next(mut a, { a, mut sh => shell(a, mut sh, a.playing || a.stale || a.drag is .Some(_) || a.moving_panel()) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
         a.now_ns = r.now_ns()

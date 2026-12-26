@@ -20,7 +20,7 @@ pub struct Settings {
 
 @derive(std.Json)
 pub struct Ask {
-    /// `open`, `sources`, `record`, `pause`, `resume`, `stop`, `status`, `transcribe` or `mouse`.
+    /// `open`, `sources`, `record`, `pause`, `resume`, `stop`, `status`, `transcribe`, `mouse` or `update`.
     pub verb: str
     /// Folder of the project.
     pub dir: str = ""
@@ -68,6 +68,30 @@ pub fn beat() needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
 pub fn app_alive() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let at = std.num.parse_u64(std.sys.Fs.read_text("${agent_dir()}/alive") ?? "0") ?? 0
     wall_ms() < at + 5000
+}
+
+/// What the app was showing when it closed for an update.
+@derive(std.Json)
+pub struct Resume { pub at: u64 = 0, pub dir: str = "", pub playhead: f64 = 0.0, pub shown: bool = true, pub place: Place = Place {} }
+
+pub fn keep_resume(move r: Resume) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.at = wall_ms()
+    let _: Option<()> = try std.sys.Fs.write_atomic("${agent_dir()}/resume.json", std.bytes.of_str(std.json.encode<Resume>(r)))
+}
+
+/// Only right after the update: a later start begins as usual.
+pub fn take_resume() -> Option<Resume> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let path = "${agent_dir()}/resume.json"
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let _: Option<()> = try std.sys.Fs.remove(path)
+    let r = std.json.decode<Resume>(text) ?? return .None
+    if wall_ms() > r.at + 60000 { .None } else { .Some(move r) }
+}
+
+/// For the installer: `ready`, `busy`, or `quit` when the open app is too old to restart itself.
+pub fn ready_to_update() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let r = try { ask_app(Ask { verb: "update" })? } catch { EditError { .. } => Answer { ok: false, text: "" } }
+    if !r.ok { "quit" } else if r.busy { "busy" } else { "ready" }
 }
 
 /// Requests waiting for the app, oldest first. Taking one removes its file.

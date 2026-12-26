@@ -209,6 +209,8 @@ priv fn wait_for_app(seconds: u64) -> Answer needs { std.sys.Fs, std.sys.Env, st
     last
 }
 
+pub const ASK_AGAIN: str = "Call export_status to check."
+
 /// Watches the export for a while. Clients give up on a silent call after about a minute.
 priv fn watch_export(outs: Vec<str>) -> Reply needs { Engine, std.sys.Clock } fails { EditError } {
     let out = ""
@@ -222,7 +224,7 @@ priv fn watch_export(outs: Vec<str>) -> Reply needs { Engine, std.sys.Clock } fa
     if x == 2.0 { return said(if out.len() > 0 { "Exported to $out" } else { "The export is finished." }) }
     if x == -2.0 { return said("Nothing is being exported.") }
     if x < 0.0 { fail EditError { message: "The export failed. ${export_error()} Movies finished before that: ${Engine.export_done()}." } }
-    said("Still exporting, ${percent(x)} done.${if out.len() > 0 { " It will be at $out" } else { "" }} Call export_status to check.")
+    said("Still exporting, ${percent(x)} done.${if out.len() > 0 { " It will be at $out" } else { "" }} $ASK_AGAIN")
 }
 
 pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.Host } fails { EditError } {
