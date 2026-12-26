@@ -281,11 +281,47 @@ test "clips are added to the selection, taken out, and picked as a range" {
     assert a.chosen() == [ids[0]]
     a.on(.PickAll)
     assert a.chosen() == ids
-    let was = a.p.clone()
-    a.on(.Delete)
-    assert a.p == was && a.toast.len() > 0
     a.on(.Pick { clip: ids[1] })
     assert a.chosen() == [ids[1]]
+}
+
+test "speed, volume, duplicate and delete work on every selected clip, each as one undo step" {
+    let a = an_app()?
+    let _ = a.p.split(3.0)?
+    let _ = a.p.split(6.0)?
+    let ids: Vec<u64> = []
+    for c in a.p.clips { ids.push(c.id) }
+    let was = a.p.clone()
+    a.on(.Pick { clip: ids[2] })
+    a.on(.PickMore { clip: ids[0], range: false })
+    a.on(.Speed { v: 1.5 })
+    a.on(.Speed { v: 2.0 }) // the same drag
+    a.on(.Volume { v: 0.5 })
+    assert a.undo.len() == 2
+    for i in 0..ids.len() {
+        let hit = i == 0 || i == 2
+        assert a.p.clips[i].speed == (if hit { 2.0 } else { 1.0 }) && a.p.clips[i].volume == (if hit { 0.5 } else { 1.0 })
+    }
+    // Another clip right after is another step.
+    a.on(.Pick { clip: ids[1] })
+    a.on(.Volume { v: 0.2 })
+    assert a.undo.len() == 3
+    a.on(.Undo)
+    a.on(.Pick { clip: ids[2] })
+    a.on(.PickMore { clip: ids[0], range: false })
+    a.on(.Duplicate)
+    assert a.p.clips.len() == ids.len() + 2 && a.p.clips[3].start == a.p.clips[0].start && a.p.clips[4].start == a.p.clips[2].start
+    assert a.p.clips[3].speed == 2.0 && a.p.clips[3].id != ids[0] && a.p.clips[2].id == ids[2]
+    a.on(.Undo)
+    a.on(.Delete)
+    assert a.p.clips.len() == ids.len() - 2 && a.p.clips[0].id == ids[1] && a.chosen().len() == 0
+    a.on(.Undo)
+    a.on(.Undo)
+    a.on(.Undo)
+    assert a.p.clips == was.clips && a.undo.len() == 0
+    a.on(.PickAll)
+    a.on(.Delete)
+    assert a.p.clips.len() == 0
 }
 
 test "one box crops the selected clips, as one undo step" {

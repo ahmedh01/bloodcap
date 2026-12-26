@@ -266,6 +266,18 @@ pub fn Project.remove(mut p: Project, id: u64) fails { EditError } {
     let _ = p.take_clip(ix)?
 }
 
+/// Puts copies of these clips, in timeline order, right after the last one of them.
+pub fn Project.copy_clips(mut p: Project, ids: Vec<u64>) fails { EditError } {
+    let last: u64 = 0
+    for id in ids { last = std.num.max<u64>(last, need_clip(p, id)?) }
+    let copies: Vec<Clip> = []
+    for c in p.clips { if ids.contains(c.id) { copies.push(c.clone()) } }
+    for c in copies {
+        last += 1
+        p.insert_clip(last, Clip { id: p.fresh(), ..c.clone() })
+    }
+}
+
 /// Moves a clip so it ends up at position `to` in the list.
 pub fn Project.move_clip(mut p: Project, id: u64, to: u64) fails { EditError } {
     let ix = need_clip(p, id)?

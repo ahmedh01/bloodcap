@@ -557,6 +557,12 @@ pub fn App.open_aim(mut a: App, ix: u64, ti: u64, mouse: (f64, f64)) {
     a.stale = true
 }
 
+priv fn App.need_chosen(a: App) -> Vec<u64> fails { EditError } {
+    let ids = a.chosen()
+    if ids.len() == 0 { fail EditError { message: "Select a clip first." } }
+    ids
+}
+
 /// Whether a message leaves the box open. Anything else closes it without keeping it.
 priv fn beside_box(m: Msg) -> bool {
     match m {
@@ -817,30 +823,29 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         }
         .Delete => {
             if a.word_a is .Some(_) { return a.apply(.CutWords)? }
-            let (clip, zoom, line) = (a.clip, a.zoom, a.line)
-            if a.more.len() > 0 { fail EditError { message: "Select one clip to delete it." } }
+            let (zoom, line, clips) = (a.zoom, a.line, a.chosen())
             if zoom != 0 { a.edit("") { mut p => { p.remove_zoom(zoom)? } }? }
             else if line != 0 { a.edit("") { mut p => { p.remove_line(line)? } }? }
-            else if clip != 0 { a.edit("") { mut p => { p.remove(clip)? } }? }
+            else if clips.len() > 0 {
+                a.edit("") { mut p => { for id in clips { p.remove(id)? } } }?
+                if clips.len() > 1 { a.tell("Deleted ${clips.len()} clips. Undo brings them back.") }
+            }
             else { a.tell("Select a clip, a zoom or words first.") }
         }
         .Duplicate => {
-            let id = a.clip
-            if a.more.len() > 0 { fail EditError { message: "Select one clip to duplicate it." } }
-            a.edit("") { mut p =>
-                let .Some(ix) = p.clip_index(id) else { fail EditError { message: "Select a clip first." } }
-                let c = p.clips[ix].clone()
-                let end = p.clip_start(ix) + c.length()
-                let made = p.place(c.take, c.start, c.end, .Some(end))?
-                p.set_speed(made, c.speed)?
-                p.set_volume(made, c.volume)?
-                p.set_crop([made], c.crop)?
-            }?
+            let ids = a.need_chosen()?
+            a.edit("") { mut p => { p.copy_clips(ids)? } }?
         }
         .Undo => { let q: Option<Project> = try a.undo.pop(); if move q is .Some(was) { a.step_to(move was, true) } }
         .Redo => { let q: Option<Project> = try a.redo.pop(); if move q is .Some(was) { a.step_to(move was, false) } }
-        .Speed { v } => { let id = a.clip; a.edit("speed") { mut p => { p.set_speed(id, v)? } }? }
-        .Volume { v } => { let id = a.clip; a.edit("volume") { mut p => { p.set_volume(id, v)? } }? }
+        .Speed { v } => {
+            let ids = a.need_chosen()?
+            a.edit("speed ${ids[0]} ${ids.len()}") { mut p => { for id in ids { p.set_speed(id, v)? } } }?
+        }
+        .Volume { v } => {
+            let ids = a.need_chosen()?
+            a.edit("volume ${ids[0]} ${ids.len()}") { mut p => { for id in ids { p.set_volume(id, v)? } } }?
+        }
         .ZoomScale { v } => { let id = a.zoom; a.edit("zoom scale") { mut p => { p.set_zoom_scale(id, v)? } }? }
         .ZoomFollow => {
             let id = a.zoom

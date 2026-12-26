@@ -322,24 +322,28 @@ priv fn crops_differ(p: Project) -> bool {
     false
 }
 
+/// The controls work on every selected clip. Where those differ, the dial says so and stands at the first one.
 priv fn side_clip(a: App, mut v: ui.View<Msg>) {
-    let picked = a.chosen().len()
-    if picked > 1 {
-        heading(mut v, "h", if picked == a.p.clips.len() { "All $picked clips" } else { "$picked clips" })
-        press(mut v, "crop", "crop", "Crop", true, .Fill, 32.0, .Quiet, .Crop)
-        if picked < a.p.clips.len() { press(mut v, "all", "", "Select all clips", true, .Fill, 32.0, .Quiet, .PickAll) }
-        say(mut v, "tip", "They all get the same crop.", 12.0, ui.FACE_REGULAR, MUTED)
-    } else if a.p.clip_index(a.clip) is .Some(ix) {
-        let c = a.p.clips[ix]
-        heading(mut v, "h", "Clip ${ix + 1}")
-        say(mut v, "len", "Plays for ${clock(c.length())}", 12.5, ui.FACE_REGULAR, BONE)
-        dial(mut v, "speed", "Speed", times(c.speed), c.speed, 0.25, 4.0) { x => Msg.Speed { v: std.f64.round(x * 20.0) / 20.0 } }
-        dial(mut v, "volume", "Volume", percent(c.volume), c.volume, 0.0, 2.0) { x => Msg.Volume { v: x } }
-        press(mut v, "crop", "crop", if c.crop.whole() { "Crop" } else { "Change crop" }, true, .Fill, 32.0, .Quiet, .Crop)
-        if !c.crop.whole() && crops_differ(a.p) { press(mut v, "every", "", "Use this crop on all clips", true, .Fill, 32.0, .Quiet, .CropAll) }
-        if a.p.clips.len() > 1 { press(mut v, "all", "", "Select all clips", true, .Fill, 32.0, .Quiet, .PickAll) }
+    let ids = a.chosen()
+    let n = ids.len()
+    let all = n == a.p.clips.len()
+    if n > 0 {
+        let c = a.p.clips[a.p.clip_index(ids[0]) ?? 0].clone()
+        let (speeds, volumes, seconds): (bool, bool, f64) = (true, true, 0.0)
+        for x in a.p.clips { if ids.contains(x.id) {
+            seconds += x.length()
+            speeds = speeds && x.speed == c.speed
+            volumes = volumes && x.volume == c.volume
+        } }
+        heading(mut v, "h", if n == 1 { "Clip ${(a.p.clip_index(ids[0]) ?? 0) + 1}" } else if all { "All $n clips" } else { "$n clips" })
+        say(mut v, "len", if n == 1 { "Plays for ${clock(seconds)}" } else { "Play for ${clock(seconds)} together" }, 12.5, ui.FACE_REGULAR, BONE)
+        dial(mut v, "speed", "Speed", if speeds { times(c.speed) } else { "Different" }, c.speed, 0.25, 4.0) { x => Msg.Speed { v: std.f64.round(x * 20.0) / 20.0 } }
+        dial(mut v, "volume", "Volume", if volumes { percent(c.volume) } else { "Different" }, c.volume, 0.0, 2.0) { x => Msg.Volume { v: x } }
+        press(mut v, "crop", "crop", if n > 1 || c.crop.whole() { "Crop" } else { "Change crop" }, true, .Fill, 32.0, .Quiet, .Crop)
+        if n == 1 && !c.crop.whole() && crops_differ(a.p) { press(mut v, "every", "", "Use this crop on all clips", true, .Fill, 32.0, .Quiet, .CropAll) }
+        if !all { press(mut v, "all", "", "Select all clips", true, .Fill, 32.0, .Quiet, .PickAll) }
         press(mut v, "copy", "plus.square.on.square", "Duplicate", true, .Fill, 32.0, .Quiet, .Duplicate)
-        press(mut v, "delete", "trash", "Delete clip", true, .Fill, 32.0, .Quiet, .Delete)
+        press(mut v, "delete", "trash", if n == 1 { "Delete clip" } else { "Delete $n clips" }, true, .Fill, 32.0, .Quiet, .Delete)
     } else if a.p.find_zoom(a.zoom) is .Some((ti, zi)) {
         let z = a.p.takes[ti].zooms[zi]
         heading(mut v, "h", "Zoom")
