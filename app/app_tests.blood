@@ -146,6 +146,18 @@ test "a missing microphone falls back to the one macOS uses" {
     assert a.mic_missing()
 }
 
+test "one list is open at a time, and picking a camera closes it" {
+    let a = an_app()?
+    a.on(.ListMics)
+    a.on(.ListCameras)
+    assert a.camera_list && !a.mic_list
+    a.on(.UseCamera { id: "c" })
+    assert a.cfg.camera == "c" && !a.camera_list
+    a.on(.ListCameras)
+    a.on(.ListMics)
+    assert a.mic_list && !a.camera_list
+}
+
 test "a microphone that has worked gets longer before the warning" {
     let s = RecStatus { state: "recording", seconds: 9.0, error: "", width: 0, height: 0, camera: false, mic: true, quiet: 6.0 }
     assert s.silent()

@@ -73,6 +73,7 @@ pub enum Msg {
     /// Empty for the one macOS uses.
     PickMic { id: str, name: str }
     ListMics
+    ListCameras
     UseSystem
     UseCamera { id: str }
     AtPlayhead { on: bool }
@@ -287,6 +288,7 @@ pub struct App {
     pub mics: Mics = Mics {}
     pub mic_name: str = ""
     pub mic_list: bool = false
+    pub camera_list: bool = false
     pub mic_blocked: bool = false
     /// Listening to the microphone, how loud it is from 0 to 1, and when it last made a sound.
     pub listening: bool = false
@@ -701,9 +703,10 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .HideWindow => a.shown = false
         .UseMic => { a.cfg.mic = !a.cfg.mic; a.mic_list = false }
         .PickMic { id, name } => { a.cfg.mic = true; a.cfg.mic_id = id.clone(); a.mic_name = name.clone(); a.mic_list = false }
-        .ListMics => a.mic_list = !a.mic_list
+        .ListMics => { a.mic_list = !a.mic_list; a.camera_list = false } // there is room for one list
         .UseSystem => a.cfg.system = !a.cfg.system
-        .UseCamera { id } => a.cfg.camera = id.clone()
+        .UseCamera { id } => { a.cfg.camera = id.clone(); a.camera_list = false }
+        .ListCameras => { a.camera_list = !a.camera_list; a.mic_list = false }
         .AtPlayhead { on } => a.at_playhead = on
         .ExportSize { short } => a.short = short
         .ExportShape { aspect } => {

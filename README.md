@@ -66,7 +66,7 @@ in recordings an agent starts.
 | Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |
 | Cut by word | Words tab: Transcribe, click the first and last word, Cut |
 | Shorts and reels | 9:16, then Fill and follow in Look |
-| Export several shapes | Pick them in the export sheet. Each becomes its own movie. The shape you are editing looks as it does in the editor; tall and square ones can follow the pointer or show all |
+| Export several shapes | Pick them in the export sheet. Each becomes its own movie. The shape you are editing looks as it does in the editor; tall and square ones can follow the mouse or show all |
 | Find an exported movie | Click the "Exported to" message, or "Show the last export" in the export sheet. Finder opens with it selected |
 
 ## Agents

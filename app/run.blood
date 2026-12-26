@@ -575,6 +575,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
                 a.sources = .None
                 a.mics = mics()
                 a.mic_list = false
+                a.camera_list = false
                 if a.screen_ok { Engine.sources_refresh() }
             }
         }
@@ -1045,7 +1046,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             a.sources = .Some(Sources {
                 displays: [Source { id: 1, name: "Display 1", w: 1728, h: 1117 }]
                 windows: [Source { id: 7, name: "Safari", title: "Client dashboard, a page with quite a long title", w: 1400, h: 900 }, Source { id: 8, name: "Xcode", title: "main.blood", w: 1400, h: 900 }]
-                cameras: [Camera { id: "c", name: "FaceTime HD Camera" }], error: ""
+                cameras: [Camera { id: "c", name: "FaceTime HD Camera" }, Camera { id: "d", name: "Desk View Camera" }, Camera { id: "e", name: "Phone Camera" }, Camera { id: "f", name: "Capture Card" }], error: ""
             })
             a.mics = Mics { standard: "b", all: [Mic { id: "b", name: "MacBook Air Microphone" }, Mic { id: "s", name: "Shure MV7" }] }
             a.level = 0.6
@@ -1071,7 +1072,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => "clip", 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture.starts_with("hud") || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else if picture == "asking" { .Ask } else { .Main }
@@ -1092,7 +1093,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
             3 => if a.p.takes[0].zooms.len() > 0 { a.on(.PickZoom { id: a.p.takes[0].zooms[0].id }) }
             4 => { a.on(.AtPlayhead { on: true }); a.on(.Sheet { sheet: .Record }) }
             5 => {
-                if a.sheet is .Record { a.on(if a.mic_list { .Sheet { sheet: .Export } } else { .ListMics }); continue }
+                if a.sheet is .Record { a.on(if a.mic_list { .Sheet { sheet: .Export } } else if a.camera_list { .ListMics } else { .ListCameras }); continue }
                 a.on(.ExportShape { aspect: "9:16" })
             }
             6 => {

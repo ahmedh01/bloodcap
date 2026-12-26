@@ -207,7 +207,7 @@ priv fn side_look(p: Project, mut v: ui.View<Msg>) {
     dial(mut v, "radius", "Corners", percent(s.radius / 0.06), s.radius, 0.0, 0.06) { x => Msg.Look { edit: .Radius { v: x } } }
     dial(mut v, "shadow", "Shadow", percent(s.shadow), s.shadow, 0.0, 1.0) { x => Msg.Look { edit: .Shadow { v: x } } }
     heading(mut v, "h3", "Motion")
-    dial(mut v, "cursor", "Pointer size", percent(s.cursor), s.cursor, 0.0, 3.0) { x => Msg.Look { edit: .Cursor { v: x } } }
+    dial(mut v, "cursor", "Mouse size", percent(s.cursor), s.cursor, 0.0, 3.0) { x => Msg.Look { edit: .Cursor { v: x } } }
     press(mut v, "auto", "wand.and.stars", "Zoom in on clicks", true, .Fill, 32.0, .Quiet, .AutoZoom)
     let has_camera = false
     for t in p.takes { if t.camera.len() > 0 { has_camera = true } }
@@ -253,7 +253,7 @@ priv fn side_clip(a: App, mut v: ui.View<Msg>) {
         heading(mut v, "h", "Zoom")
         say(mut v, "len", "Lasts ${clock(z.end - z.start)}", 12.5, ui.FACE_REGULAR, BONE)
         dial(mut v, "scale", "Level", times(z.scale), z.scale, 1.1, 5.0) { x => Msg.ZoomScale { v: std.f64.round(x * 10.0) / 10.0 } }
-        flip(mut v, "follow", "Follow the pointer", z.follow, .ZoomFollow)
+        flip(mut v, "follow", "Follow the mouse", z.follow, .ZoomFollow)
         press(mut v, "delete", "trash", "Delete zoom", true, .Fill, 32.0, .Quiet, .Delete)
     } else if a.p.find_line(a.line) is .Some((ti, i)) {
         let l = a.p.takes[ti].lines[i]

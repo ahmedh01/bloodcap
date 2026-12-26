@@ -50,10 +50,11 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
             }
             return
         }
-        let ask_keys = a.cfg.keys && !a.keys_ok && !a.mic_list // the smallest window has no room for both
+        let listing = a.mic_list || a.camera_list
+        let ask_keys = a.cfg.keys && !a.keys_ok && !listing // the smallest window has no room for both
         heading(mut v, "h1", "What to record")
         if a.sources is .Some(s) {
-            v.scroll("list", ui.Box { h: .Fixed { pt: if a.mic_list { 62.0 } else if ask_keys { 108.0 } else { 150.0 } }, gap: 6.0 }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fixed { pt: if listing { 62.0 } else if ask_keys { 108.0 } else { 150.0 } }, gap: 6.0 }) { mut v =>
                 for i in 0..s.displays.len() {
                     let d = s.displays[i]
                     pick_row(mut v, i, "display", d.name, "${d.w} x ${d.h}", !a.use_area && a.cfg.window == 0 && a.cfg.display == d.id, .UseDisplay { id: d.id })
@@ -64,14 +65,7 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
                     pick_row(mut v, 1000 + i, "macwindow", short_text(w.name, 24), short_text(w.title, 44), !a.use_area && a.cfg.window == w.id, .UseWindow { id: w.id })
                 }
             }
-            heading(mut v, "h2", "Camera")
-            v.row("cams", ui.Box { gap: 6.0 }) { mut v =>
-                press(mut v, "none", "video.slash", "No camera", true, .Fill, 32.0, if a.cfg.camera.len() == 0 { .On } else { .Quiet }, .UseCamera { id: "" })
-                for i in 0..std.num.min<u64>(s.cameras.len(), 3) {
-                    let c = s.cameras[i]
-                    press(mut v, "cam $i", "video", short_text(c.name, 16), true, .Fill, 32.0, if a.cfg.camera == c.id { .On } else { .Quiet }, .UseCamera { id: c.id.clone() })
-                }
-            }
+            camera_row(a, s.cameras, mut v)
         } else { say(mut v, "wait", "Looking for screens and windows...", 13.0, ui.FACE_REGULAR, MUTED) }
         mic_row(a, mut v)
         v.row("also", ui.Box { gap: 28.0 }) { mut v =>
@@ -94,6 +88,24 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
         v.row("b", ui.Box { gap: 10.0 }) { mut v =>
             press(mut v, "go", if a.use_area { "rectangle.dashed" } else { "record.circle" }, if a.use_area { "Choose the area" } else { "Start recording" }, true, .Fill, 38.0, .Primary, .Record)
             press(mut v, "no", "", "Cancel", true, .Fixed { pt: 100.0 }, 38.0, .Quiet, .Sheet { sheet: .Closed })
+        }
+    }
+}
+
+/// Which camera, if any. The name opens the list.
+priv fn camera_row(a: App, cameras: Vec<Camera>, mut v: ui.View<Msg>) {
+    v.row("camera", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        say(mut v, "label", "Camera", 12.5, ui.FACE_REGULAR, BONE)
+        let name = if a.cfg.camera.len() == 0 { "No camera" } else { "Not connected" }
+        for c in cameras { if c.id == a.cfg.camera { name = short_text(c.name, 44) } }
+        press(mut v, "name", if a.camera_list { "chevron.up" } else { "chevron.down" }, name, true, .Fill, 28.0, .Quiet, .ListCameras)
+    }
+    if !a.camera_list { return }
+    v.scroll("cameras", ui.Box { h: .Fixed { pt: 100.0 }, gap: 6.0 }) { mut v =>
+        pick_row(mut v, 0, "video.slash", "No camera", "", a.cfg.camera.len() == 0, .UseCamera { id: "" })
+        for i in 0..cameras.len() {
+            let c = cameras[i]
+            pick_row(mut v, 1 + i, "video", short_text(c.name, 44), "", a.cfg.camera == c.id, .UseCamera { id: c.id.clone() })
         }
     }
 }
