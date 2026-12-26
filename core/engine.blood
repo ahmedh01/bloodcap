@@ -20,6 +20,7 @@ pub extern service Engine {
     fn rec_status(mut out: [u8]) -> u64 = "bs_rec_status"
     fn rec_loudness(end: f64, mut out: [f32]) -> u64 = "bs_rec_loudness"
     fn replay_play(from: f64, to: f64, hush: u32) -> u32 = "bs_replay_play"
+    fn replay_tape(seconds: f64, hush: u32) -> u32 = "bs_replay_tape"
     fn replay_stop() = "bs_replay_stop"
     fn replay_playing() -> u32 = "bs_replay_playing"
     fn replay_picture(t: f64, slide: f64) -> u64 = "bs_replay_picture"

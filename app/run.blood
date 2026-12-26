@@ -260,7 +260,8 @@ priv fn App.tend_recording(mut a: App, mut d: Desk) needs { Engine, std.sys.Host
     r.playing = Engine.replay_playing() == 1u32
     if r.playing && !r.went_back() { Engine.replay_stop() }
     if r.seeking {
-        if r.playing { Engine.replay_stop(); r.playing = false }
+        Engine.replay_stop()
+        r.playing = false
         r.picture = Engine.replay_picture(r.landing(), 0.0)
     }
     if r.rewind_ns != 0 {
@@ -335,7 +336,9 @@ priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
         a.rec = .Some(move next)
     }
     Engine.replay_stop()
-    if calm { a.play_lead_in() }
+    if calm { a.play_lead_in(); return }
+    // The recording is paused and leaves out the app's own sound, so this is never in it.
+    if a.rec is .Some(r) { if r.went_back() { let _ = Engine.replay_tape(r.rewind_takes(), if a.cfg.synthetic { 1u32 } else { 0u32 }) } }
 }
 
 /// Saves the spot the bar was dragged to.
@@ -615,7 +618,7 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             let held = std.mem.replace<Option<Recording>>(mut a.rec, .None)
             if move held is .Some(r) { a.rec = .Some(Recording { moving: true, ..r }) }
         }
-        .StopRecord => { a.end_seek()?; a.mark(true, false, false); Engine.rec_stop() }
+        .StopRecord => { Engine.replay_stop(); a.end_seek()?; a.mark(true, false, false); Engine.rec_stop() }
         .DropRecord => if a.rec is .Some(r) {
             let (begun, sure) = (r.begun, r.sure)
             if begun && !sure { a.ask_drop()? } else { a.mark(true, true, true); if begun { Engine.rec_stop() } }

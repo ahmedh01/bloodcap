@@ -133,12 +133,56 @@ uint64_t bs_replay_picture(double t, double slide) {
 
 uint32_t bs_less_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
 
-static AVAudioPlayer *g_voice; // main thread
-void bs_replay_stop(void) { [g_voice stop]; g_voice = nil; }
+static AVAudioPlayer *g_voice, *g_tape; // main thread
+void bs_replay_stop(void) { [g_voice stop]; g_voice = nil; [g_tape stop]; g_tape = nil; }
 uint32_t bs_replay_playing(void) { return g_voice.playing ? 1 : 0; }
 
-uint32_t bs_replay_play(double from, double to, uint32_t hush) {
+static AVAudioPlayer *Player(NSData *pcm, uint32_t rate) { // one channel of int16
+  uint32_t bytes = (uint32_t)pcm.length;
+  struct __attribute__((packed)) { char riff[4]; uint32_t size; char wave[8]; uint32_t fmt; uint16_t kind, channels; uint32_t rate, flow; uint16_t frame, bits; char data[4]; uint32_t length; }
+    head = {{'R','I','F','F'}, 36 + bytes, {'W','A','V','E','f','m','t',' '}, 16, 1, 1, rate, rate * 2, 2, 16, {'d','a','t','a'}, bytes};
+  NSMutableData *wav = [NSMutableData dataWithBytes:&head length:sizeof head];
+  [wav appendData:pcm];
+  return [[AVAudioPlayer alloc] initWithData:wav error:nil];
+}
+
+// A tape being wound back for `seconds`: hiss and a whirr that rise and fall with the card's speed, then a soft clunk.
+static NSData *Tape(double seconds, double rate) {
+  size_t n = (size_t)((seconds + 0.12) * rate);
+  NSMutableData *pcm = [NSMutableData dataWithLength:n * 2];
+  int16_t *out = pcm.mutableBytes;
+  uint32_t seed = 1;
+  double turn = 0, reel = 0, low = 0, band = 0;
+  for (size_t i = 0; i < n; i++) {
+    double t = i / rate, k = MIN(1, t / seconds), fast = 4 * k * (1 - k); // the slope of the card's easing, 0 to 1
+    seed = seed * 1664525 + 1013904223;
+    double noise = seed / 2147483648.0 - 1;
+    // Hiss through a filter that opens as the tape speeds up.
+    double f = 2 * sin(M_PI * (500 + 2300 * fast) / rate);
+    low += f * band; band += f * (noise - low - 0.9 * band);
+    turn += (180 + 520 * fast) / rate; reel += (6 + 16 * fast) / rate;
+    double flutter = 0.7 + 0.3 * sin(2 * M_PI * reel);
+    double whirr = sin(2 * M_PI * turn) + 0.4 * sin(4 * M_PI * turn) + 0.2 * sin(6 * M_PI * turn);
+    double x = fast * flutter * (0.14 * band + 0.05 * whirr);
+    double after = t - (seconds - 0.03);
+    if (after > 0) x += 0.09 * exp(-after * 45) * sin(2 * M_PI * 150 * after) + 0.03 * exp(-after * 260) * noise;
+    out[i] = (int16_t)(MAX(-1, MIN(1, x * MIN(1, (n - i) / (rate * 0.01)))) * 32767);
+  }
+  return pcm;
+}
+
+uint32_t bs_replay_tape(double seconds, uint32_t hush) {
   bs_replay_stop();
+  // System Settings, Sound: "Play user interface sound effects".
+  id wanted = [NSUserDefaults.standardUserDefaults objectForKey:@"com.apple.sound.uiaudio.enabled"];
+  if (!(seconds > 0 && seconds < 10) || (wanted && ![wanted boolValue])) return 0;
+  g_tape = Player(Tape(seconds, 44100), 44100);
+  if (hush) g_tape.volume = 0; // tests
+  return [g_tape play] ? 1 : 0;
+}
+
+uint32_t bs_replay_play(double from, double to, uint32_t hush) {
+  [g_voice stop]; g_voice = nil; // the end of the tape may still be sounding
   NSMutableData *pcm = [NSMutableData new];
   @synchronized(Lock()) {
     size_t a = MAX(g_first, (size_t)(MAX(0, from) * RATE)), b = MIN(g_first + g_sound.length / 2, (size_t)(MAX(0, to) * RATE));
@@ -156,12 +200,7 @@ uint32_t bs_replay_play(double from, double to, uint32_t hush) {
     size_t end = MIN(i, n - 1 - i);
     s[i] = (int16_t)(s[i] * gain * (end < edge ? (float)end / edge : 1));
   }
-  uint32_t rate = (uint32_t)RATE, bytes = (uint32_t)pcm.length;
-  struct __attribute__((packed)) { char riff[4]; uint32_t size; char wave[8]; uint32_t fmt; uint16_t kind, channels; uint32_t rate, flow; uint16_t frame, bits; char data[4]; uint32_t length; }
-    head = {{'R','I','F','F'}, 36 + bytes, {'W','A','V','E','f','m','t',' '}, 16, 1, 1, rate, rate * 2, 2, 16, {'d','a','t','a'}, bytes};
-  NSMutableData *wav = [NSMutableData dataWithBytes:&head length:sizeof head];
-  [wav appendData:pcm];
-  g_voice = [[AVAudioPlayer alloc] initWithData:wav error:nil];
+  g_voice = Player(pcm, (uint32_t)RATE);
   if (hush) g_voice.volume = 0; // tests
   return [g_voice play] ? 1 : 0;
 }

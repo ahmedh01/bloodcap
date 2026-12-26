@@ -223,12 +223,14 @@ pub fn Recording.seek(mut r: Recording, stage: ui.DragKind, ratio: f64) {
     r.tuned = true
 }
 
+/// How many seconds the card and its sound take to run back.
+pub fn Recording.rewind_takes(r: Recording) -> f64 { std.num.clamp<f64>(0.7 + (r.rewind_from - r.landing()) * 0.06, 0.9, 1.7) }
+
 /// How far the card has run backwards, 0 to 1: quick in the middle, gentle at both ends. Longer for more.
 pub fn Recording.rewound(r: Recording, now_ns: u64) -> f64 {
     if r.rewind_ns == 0 || !r.went_back() { return 1.0 }
     if now_ns <= r.rewind_ns { return 0.0 }
-    let takes = std.num.clamp<f64>(0.7 + (r.rewind_from - r.landing()) * 0.06, 0.9, 1.7)
-    let k = std.num.min<f64>((now_ns - r.rewind_ns).to_f64() / 1_000_000_000.0 / takes, 1.0)
+    let k = std.num.min<f64>((now_ns - r.rewind_ns).to_f64() / 1_000_000_000.0 / r.rewind_takes(), 1.0)
     k * k * (3.0 - 2.0 * k)
 }
 

@@ -32,7 +32,8 @@ size_t   bs_rec_loudness(double end, float *out, size_t cap);
 
 // "Redo that": what the last few minutes sounded and looked like, in recorded seconds
 uint32_t bs_replay_play(double from, double to, uint32_t hush); // 0 when there is nothing to hear; hush plays it silently
-void     bs_replay_stop(void);
+uint32_t bs_replay_tape(double seconds, uint32_t hush); // a tape winding back; 0 when the user turned interface sounds off
+void     bs_replay_stop(void); // both
 uint32_t bs_replay_playing(void);
 uint64_t bs_replay_picture(double t, double slide); // CVPixelBufferRef, valid until the next call; 0 when there is none
 uint32_t bs_less_motion(void); // the user asked macOS for less movement
