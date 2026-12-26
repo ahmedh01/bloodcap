@@ -51,7 +51,7 @@ in recordings an agent starts.
 | Close the window | BloodCap stays in the menu bar. Click the Dock icon to bring the window back, Cmd-Q to quit |
 | Record part of the screen | Pick "Part of the screen", then drag a box. Lock it to 16:9, 9:16 or 1:1, or start from the last one. Return records, Escape goes back |
 | Choose a microphone | Click its name in the record sheet. The bar next to it shows how loud it is. If the one you chose is not connected, the Mac's own choice is used and BloodCap says so |
-| Show the keys you press | Turn on "Show shortcuts I press" in the record sheet. macOS asks for Input Monitoring the first time. Shortcuts, Return, Tab, Escape, arrows and the like show for about a second. In the Look tab, choose their size and place, or hide them |
+| Show the keys you press | Turn on "Show shortcuts I press" in the record sheet. macOS asks for Input Monitoring the first time. Shortcuts, Return, Tab, Escape, arrows and the like show for about a second. Keys you press while BloodCap itself is in front are left out. In the Look tab, choose their size and place, or hide them |
 | Notice a dead microphone | The recording panel says "No sound" after 5 seconds of nothing, or 15 once it has worked. The recording carries on |
 | Get back a recording after a crash | Open the project; it offers what was saved. Up to the last 5 seconds can be missing |
 | Use a recording again | Open the Clip tab. Recordings that are not on the timeline are listed at the bottom, also ones that undo dropped. + adds one to the end |
