@@ -246,7 +246,7 @@ pub fn motion_table(p: Project, pointers: Vec<Vec<Sample>>) -> Vec<f32> {
         // From here on, places are parts of what the crop leaves.
         let k = c.crop
         let now = if has {
-            let m = track[sample_at(track, src + POINTER_LEAD * c.speed)]
+            let m = track[sample_at(track, src + POINTER_LEAD * (if c.still { 1.0 } else { c.speed }))]
             Sample { t: m.t, x: (m.x - k.x) / k.w, y: (m.y - k.y) / k.h, down: m.down }
         } else { Sample { t: src, x: 0.5, y: 0.5, down: false } }
         let z = zoom_at(p.takes[ti], src)
@@ -331,7 +331,7 @@ priv fn click_glow(s: Vec<Sample>, t: f64) -> f64 {
 // ---- plan ----
 
 @derive(std.Json)
-pub struct PlanClip { pub video: str, pub camera: str, pub start: f64, pub len: f64, pub speed: f64, pub volume: f64, pub clip: Vec<f64>, pub crop: Vec<f64> }
+pub struct PlanClip { pub video: str, pub camera: str, pub start: f64, pub len: f64, pub speed: f64, pub volume: f64, pub still: bool, pub clip: Vec<f64>, pub crop: Vec<f64> }
 
 @derive(std.Json)
 pub struct PlanWord { pub t0: f64, pub text: str }
@@ -423,7 +423,7 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
         clips.push(PlanClip {
             video: media_path(dir, t.id, t.video)
             camera: if t.camera.len() > 0 { media_path(dir, t.id, t.camera) } else { "" }
-            start: c.start, len: c.end - c.start, speed: c.speed, volume: c.volume, clip: clip_box.clone()
+            start: c.start, len: c.end - c.start, speed: c.speed, volume: c.volume, still: c.still, clip: clip_box.clone()
             crop: if c.crop.whole() { [] } else { [c.crop.x, c.crop.y, c.crop.w, c.crop.h] }
         })
     }

@@ -107,6 +107,7 @@ priv fn editor_keys(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'z' }, ui.Mods {}, .AddZoom)
     v.key(.Char { ch: 't' }, ui.Mods {}, .AddLine)
     v.key(.Char { ch: 'v' }, ui.Mods {}, .Talk)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Freeze)
     v.key(.Char { ch: 'z' }, cmd, .Undo)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
     v.key(.Char { ch: 'd' }, cmd, .Duplicate)
@@ -334,19 +335,25 @@ priv fn side_clip(a: App, mut v: ui.View<Msg>) {
     let all = n == a.p.clips.len()
     if n > 0 {
         let c = a.p.clips[a.p.clip_index(ids[0]) ?? 0].clone()
+        // Speed and volume are those of the first clip that moves; a frozen one has neither.
+        for x in a.p.clips { if ids.contains(x.id) && !x.still { c = x.clone(); break } }
+        let holds = false
+        let hold: f64 = 0.0
         let (speeds, volumes, seconds): (bool, bool, f64) = (true, true, 0.0)
         // The first clip with a camera, and whether the others show it in the same place.
         let (camera, cameras): (str, bool) = ("", true)
         for x in a.p.clips { if ids.contains(x.id) {
             seconds += x.length()
-            speeds = speeds && x.speed == c.speed
-            volumes = volumes && x.volume == c.volume
+            if x.still { holds = true; if hold == 0.0 { hold = x.length() } }
+            speeds = speeds && (x.still || x.speed == c.speed)
+            volumes = volumes && (x.still || x.volume == c.volume)
             if a.p.has_camera(x.take) { if camera.len() == 0 { camera = x.camera.clone() }; cameras = cameras && x.camera == camera }
         } }
-        heading(mut v, "h", if n == 1 { "Clip ${(a.p.clip_index(ids[0]) ?? 0) + 1}" } else if all { "All $n clips" } else { "$n clips" })
+        heading(mut v, "h", if n == 1 && c.still { "Frozen picture" } else if n == 1 { "Clip ${(a.p.clip_index(ids[0]) ?? 0) + 1}" } else if all { "All $n clips" } else { "$n clips" })
         say(mut v, "len", if n == 1 { "Plays for ${clock(seconds)}" } else { "Play for ${clock(seconds)} together" }, 12.5, ui.FACE_REGULAR, BONE)
-        dial(mut v, "speed", "Speed", if speeds { times(c.speed) } else { "Different" }, c.speed, 0.25, 4.0) { x => Msg.Speed { v: std.f64.round(x * 20.0) / 20.0 } }
-        dial(mut v, "volume", "Volume", if volumes { percent(c.volume) } else { "Different" }, c.volume, 0.0, 2.0) { x => Msg.Volume { v: x } }
+        if holds && c.still { dial(mut v, "hold", "Holds for", if n == 1 { clock(hold) } else { "Different" }, hold, 0.5, 10.0) { x => Msg.Hold { v: std.f64.round(x * 10.0) / 10.0 } } }
+        if !c.still { dial(mut v, "speed", "Speed", if speeds { times(c.speed) } else { "Different" }, c.speed, 0.25, 4.0) { x => Msg.Speed { v: std.f64.round(x * 20.0) / 20.0 } } }
+        if !c.still { dial(mut v, "volume", "Volume", if volumes { percent(c.volume) } else { "Different" }, c.volume, 0.0, 2.0) { x => Msg.Volume { v: x } } }
         if camera.len() > 0 {
             say(mut v, "camera", "Camera", 12.5, ui.FACE_REGULAR, BONE)
             // Three is none of them.
@@ -459,6 +466,7 @@ priv fn draw_timeline(a: App, mut v: ui.View<Msg>) {
             icon(mut v, "play", if a.playing { "pause.fill" } else { "play.fill" }, if a.playing { "Pause" } else { "Play" }, a.playing, .Play)
             v.row("time", ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug }) { mut v => say(mut v, "t", "${clock(a.playhead)} / ${clock(a.p.duration())}", 12.5, ui.FACE_MONO, MUTED) }
             press(mut v, "split", "scissors", "Split", true, .Fixed { pt: 76.0 }, 30.0, .Bare, .Split)
+            press(mut v, "freeze", "snowflake", "Freeze", true, .Fixed { pt: 86.0 }, 30.0, .Bare, .Freeze)
             press(mut v, "zoom", "plus.magnifyingglass", "Zoom", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .AddZoom)
             press(mut v, "line", "textformat", "Text", true, .Fixed { pt: 74.0 }, 30.0, .Bare, .AddLine)
             press(mut v, "voice", "mic", "Voice", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .Talk)
@@ -606,15 +614,22 @@ priv fn draw_clips(a: App, mut v: ui.View<Msg>) {
                         v.on_drag { ev => Option<Msg>.Some(.DragClip { id, part: .Right, stage: ev.kind, dx: ev.dx.to_f64(), x: ev.x.to_f64() }) }
                         v.on_input { move ev => pick_more(ev, id) }
                     }
+                    if c.still && w > 24.0 && w <= 90.0 {
+                        v.row("cold", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            v.system_symbol("still", "snowflake", 13.0, 11.0, 2u8, .Color { color: ink(BONE) })
+                        }
+                    }
                     if w > 90.0 {
                         v.col("words", ui.Box { w: .Fill, h: .Fill, gap: 3.0, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
                             v.decorative()
                             v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                if c.still { v.system_symbol("still", "snowflake", 13.0, 11.0, 2u8, .Color { color: ink(BONE) }) }
                                 if c.camera == "full" { v.system_symbol("face", "person.fill", 13.0, 11.0, 2u8, .Color { color: ink(BONE) }) }
                                 if !c.crop.whole() { v.system_symbol("cropped", "crop", 13.0, 11.0, 2u8, .Color { color: ink(BONE) }) }
-                                say(mut v, "name", if a.p.take_index(c.take) is .Some(ti) { a.p.takes[ti].name } else { c.take }, 12.5, ui.FACE_SEMIBOLD, BONE)
+                                say(mut v, "name", if c.still { "Frozen" } else if a.p.take_index(c.take) is .Some(ti) { a.p.takes[ti].name } else { c.take }, 12.5, ui.FACE_SEMIBOLD, BONE)
                             }
-                            say(mut v, "len", if c.speed == 1.0 { clock(c.length()) } else { "${clock(c.length())}  at ${times(c.speed)}" }, 11.0, ui.FACE_MONO, 0xe3c4c6u32)
+                            say(mut v, "len", if c.speed == 1.0 || c.still { clock(c.length()) } else { "${clock(c.length())}  at ${times(c.speed)}" }, 11.0, ui.FACE_MONO, 0xe3c4c6u32)
                         }
                     }
                 }
@@ -639,7 +654,7 @@ priv fn draw_zooms(a: App, mut v: ui.View<Msg>) {
                     let to = std.num.min<f64>(at + (e - c.start) / c.speed, right)
                     if e <= s || to <= from { continue }
                     let id = z.id
-                    let speed = c.speed
+                    let speed = if c.still { 1.0 } else { c.speed }
                     let w = ((to - from) * pps).to_f32()
                     // One zoom can show on several clips cut from the same take.
                     v.row_at("on ${c.id}", id, ui.Box { w: .Hug, h: .Fill }) { mut v =>

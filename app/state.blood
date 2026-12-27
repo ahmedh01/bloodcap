@@ -44,6 +44,9 @@ pub enum Msg {
     PickAll
     PickLine { id: u64 }
     AddLine
+    /// Hold the picture still at the playhead.
+    Freeze
+    Hold { v: f64 }
     LineText { text: str }
     LinePlace { place: str }
     Unpick
@@ -633,6 +636,7 @@ priv fn drag_clip(mut p: Project, id: u64, part: Part, by: f64, t: f64) fails { 
     if part is .Body { return p.move_clip(id, drop_index(p, id, t))? }
     let .Some(ix) = p.clip_index(id) else { return }
     let c = p.clips[ix].clone()
+    if c.still { return p.set_hold(id, std.num.clamp<f64>(c.length() + (if part is .Left { -by } else { by }), 0.3, LONGEST_HOLD))? }
     let move_by = by * c.speed
     if part is .Left { p.trim(id, std.num.min<f64>(c.start + move_by, c.end - MIN_CLIP), c.end)? }
     else { p.trim(id, c.start, std.num.max<f64>(c.end + move_by, c.start + MIN_CLIP))? }
@@ -895,7 +899,17 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .Redo => { let q: Option<Project> = try a.redo.pop(); if move q is .Some(was) { a.step_to(move was, false) } }
         .Speed { v } => {
             let ids = a.need_chosen()?
-            a.edit("speed ${ids[0]} ${ids.len()}") { mut p => { for id in ids { p.set_speed(id, v)? } } }?
+            a.edit("speed ${ids[0]} ${ids.len()}") { mut p => { for id in ids { if !p.clips[p.clip_index(id) ?? 0].still { p.set_speed(id, v)? } } } }?
+        }
+        .Freeze => {
+            let id: u64 = 0
+            let t = a.playhead
+            a.edit("") { mut p => { id = p.freeze(t, 2.0)? } }?
+            a.select(id, 0, 0)
+        }
+        .Hold { v } => {
+            let ids = a.need_chosen()?
+            a.edit("hold ${ids[0]} ${ids.len()}") { mut p => { for id in ids { if p.clips[p.clip_index(id) ?? 0].still { p.set_hold(id, v)? } } } }?
         }
         .Volume { v } => {
             let ids = a.need_chosen()?

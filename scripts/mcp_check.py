@@ -99,6 +99,41 @@ tool("delete_voice", project=pid, voice=v[0]["voice"])
 assert timeline()["voices"] == []
 tool("delete_voice", bad=True, project=pid, voice=v[0]["voice"])
 tool("add_voice", bad=True, project=pid, path="/etc/hosts", at=0)
+# Hold the picture still: it shows that very moment all the while, then carries on from there.
+def shown(t):
+    path = os.path.join(sys.argv[2], f"at-{t}.jpg")
+    open(path, "wb").write(base64.b64decode(tool("look", project=pid, seconds=t)["data"]))
+    return path
+
+
+def same(a, b):
+    """Whether two pictures are alike but for the noise of saving them, also in the corner where the made-up
+    recording shows its own time."""
+    def noise(part):
+        look = f"[0]{part}[a];[1]{part}[b];[a][b]psnr"
+        r = subprocess.run(["ffmpeg", "-v", "info", "-i", a, "-i", b, "-lavfi", look, "-f", "null", "-"], capture_output=True, text=True).stderr
+        return float(r.rsplit("average:", 1)[1].split()[0])
+    return noise("null") > 42 and noise("crop=iw/4:ih/8:0:0") > 38
+
+
+seconds = timeline()["seconds"]
+moment, later = shown(5.4), shown(5.9)  # no zoom or key is on its way in or out here
+assert not same(moment, later)
+tool("freeze", project=pid, seconds=5.4, hold=3)
+t = timeline()
+cold = next(c for c in t["clips"] if c["frozen"])
+assert abs(cold["from"] - 5.4) < 0.01 and abs(cold["to"] - 8.4) < 0.01 and abs(t["seconds"] - seconds - 3) < 0.01, t
+assert same(moment, shown(5.6)) and same(moment, shown(6.9)) and same(moment, shown(8.3)) and same(later, shown(8.9))
+tool("set_clip", project=pid, clip=cold["clip"], hold=1)
+assert abs(timeline()["seconds"] - seconds - 1) < 0.01
+tool("set_clip", bad=True, project=pid, clip=cold["clip"], speed=2)
+tool("freeze", bad=True, project=pid, seconds=5.6)
+tool("freeze", bad=True, project=pid, seconds=999)
+tool("delete_clip", project=pid, clip=cold["clip"])
+assert abs(timeline()["seconds"] - seconds) < 0.01
+tool("freeze", project=pid, seconds=seconds, hold=2)
+assert same(shown(seconds + 1.4), shown(seconds + 1.9)) and same(shown(seconds - 0.01), shown(seconds + 0.2)), "the last picture holds too"
+tool("delete_clip", project=pid, clip=timeline()["clips"][-1]["clip"])
 # Words on screen.
 words = lambda: timeline()["words_on_screen"]
 tool("add_text", project=pid, **{"from": 0, "to": 1.2, "text": "Made by *an agent*", "place": "title"})

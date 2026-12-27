@@ -611,3 +611,59 @@ test "a voice moves along with the moment it was recorded at" {
     let old = std.json.decode<Project>("{\"name\":\"before voices\"}")?
     assert old.voices.len() == 0
 }
+
+/// To the half millisecond a frozen moment takes from what follows it.
+priv fn about(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.002 }
+
+test "a frozen moment holds, and nothing after it moves" {
+    let p = two_takes()?
+    let whole = p.duration()
+    let n = p.clips.len()
+    let id = p.freeze(2.0, 3.0)?
+    assert p.clips.len() == n + 2 && about(p.duration(), whole + 3.0)
+    let ix = p.clip_index(id) ?? 99
+    assert ix == 1 && p.clips[1].still && about(p.clip_start(1), 2.0) && about(p.clips[1].length(), 3.0)
+    assert about(p.clips[1].end, p.clips[2].start) && !p.clips[2].still
+    let there = p.locate(4.0) ?? (9, 0.0)
+    assert there.0 == 1 && about(there.1, 2.0)
+    // A voice can start in the middle of it.
+    let voice = p.add_voice("voice-1.m4a", 1.0, 3.5, 3.5)?
+    assert about(p.spoken()[0].t0, 3.5)
+    // Seconds can be cut out of it, it can be split, and its other settings refuse.
+    p.cut_range(3.0, 4.0)?
+    assert about(p.duration(), whole + 2.0)
+    let _ = p.split(2.5)?
+    assert about(p.duration(), whole + 2.0) && p.clips[1].still && p.clips[2].still
+    let why: Vec<str> = []
+    try { p.set_speed(id, 2.0)? } catch { e => why.push(e.message.clone()) }
+    try { p.trim(id, 0.0, 1.0)? } catch { e => why.push(e.message.clone()) }
+    try { p.set_hold(id, 99.0)? } catch { e => why.push(e.message.clone()) }
+    try { let _ = p.freeze(2.2, 1.0)? } catch { e => why.push(e.message.clone()) }
+    assert why.len() == 4
+    p.remove_voice(voice)?
+    // At the edges of the video there is nothing to split.
+    let q = two_takes()?
+    let _ = q.freeze(0.0, 1.0)?
+    let _ = q.freeze(q.duration(), 1.0)?
+    assert q.clips.len() == n + 2 && q.clips[0].still && q.clips[n + 1].still && about(q.duration(), whole + 2.0)
+    // Just past a cut, and just before one, it holds the picture at the cut.
+    let r = two_takes()?
+    r.trim(r.clips[0].id, 0.0, 6.0)?
+    let _ = r.freeze(6.05, 1.0)?
+    assert about(r.clips[1].start, 0.0) && r.clips[1].take == "b" && about(r.duration(), 11.0)
+    let _ = r.freeze(5.95, 1.0)?
+    assert about(r.clips[1].start, 6.0) && r.clips[1].take == "a" && r.clips.len() == 4
+    let old = std.json.decode<Project>(std.json.encode<Project>(p))?
+    assert old == p
+}
+
+test "a freeze in a pause survives cutting the pauses" {
+    let p = two_takes()?
+    p.takes[0].words = [Word { t0: 0.5, t1: 1.0, text: "one" }, Word { t0: 4.0, t1: 4.5, text: "two" }]
+    let id = p.freeze(2.0, 3.0)?
+    let _ = p.tighten(0.5, false)?
+    let ix = p.clip_index(id) ?? 99
+    assert ix != 99 && about(p.clips[ix].length(), 3.0)
+    let said = p.transcript()
+    assert about(said[1].t0 - said[0].t1, 3.24)
+}

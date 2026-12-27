@@ -72,6 +72,7 @@ in recordings an agent starts.
 | Show only your camera | Split where it should start and end, click that clip and choose Full screen under Camera. Hidden leaves the camera out of that clip |
 | Put words on the screen | Text, or T. Type them in the Clip tab and choose bottom, top or a full title. Put \*stars\* around words to colour them. Drag the words on the timeline to move them, or an edge to change how long they show |
 | Talk over the video | Voice, or V. After the countdown the video plays silently from the playhead while you talk. Space or Done keeps it, Escape cancels. The video's own sound goes down while your voice plays; the Clip tab has a switch for that. Drag the voice to move it, or an edge to trim it. It stays with its moment when you cut or move clips |
+| Freeze the picture | Freeze, or F. The picture at the playhead holds for two seconds without sound, then the video carries on. Drag an edge of the frozen clip, or use the dial in the Clip tab, to change how long |
 | Play | Space |
 | Change the settings | The gear, or Cmd-comma: the countdown, automatic zooms, the tape sound, what agents may do, how new projects look and the size of exported movies |
 | Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |

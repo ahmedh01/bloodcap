@@ -439,9 +439,10 @@ static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, N
   }
   [bends sortUsingSelector:@selector(compare:)];
   for (NSDictionary *cl in p->clips) {
-    double in = [cl[@"start"] doubleValue], len = [cl[@"len"] doubleValue], speed = MAX(0.1, [cl[@"speed"] doubleValue]), vol = [cl[@"volume"] doubleValue];
+    double in = [cl[@"start"] doubleValue], len = [cl[@"len"] doubleValue], speed = MAX(1e-6, [cl[@"speed"] doubleValue]), vol = [cl[@"volume"] doubleValue];
     CMTimeRange src = CMTimeRangeMake(T(in), T(len));
     CMTime outLen = T(len / speed);
+    BOOL still = [cl[@"still"] boolValue]; // a sliver of the recording, stretched
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     AVURLAsset *a = open(cl[@"video"]);
@@ -453,9 +454,14 @@ static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, N
       if (!dst.segments.count) have = kCMTimeZero;
       if (CMTimeCompare(have, at) < 0) [dst insertEmptyTimeRange:CMTimeRangeFromTimeToTime(have, at)];
       CMTimeRange r = CMTimeRangeGetIntersection(src, from.timeRange);
+      if (still) {
+        CMTime last = CMTimeSubtract(CMTimeRangeGetEnd(from.timeRange), src.duration); // there may be no picture at the very end
+        r = CMTimeRangeMake(CMTimeMinimum(src.start, last), src.duration);
+      }
       if (CMTIMERANGE_IS_EMPTY(r) || CMTIMERANGE_IS_INVALID(r)) return;
       [dst insertTimeRange:r ofTrack:from atTime:at error:nil];
-      if (fabs(speed - 1) > 0.001) [dst scaleTimeRange:CMTimeRangeMake(at, r.duration) toDuration:T(CMTimeGetSeconds(r.duration) / speed)];
+      if (still) [dst scaleTimeRange:CMTimeRangeMake(at, r.duration) toDuration:outLen];
+      else if (fabs(speed - 1) > 0.001) [dst scaleTimeRange:CMTimeRangeMake(at, r.duration) toDuration:T(CMTimeGetSeconds(r.duration) / speed)];
     };
     put(scr, v);
     NSString *camPath = cl[@"camera"];
@@ -464,7 +470,7 @@ static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, N
       if (cv) { if (!cam) cam = [c addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:2]; put(cam, cv); }
     }
     NSUInteger i = 0;
-    for (AVAssetTrack *at2 in [a tracksWithMediaType:AVMediaTypeAudio]) {
+    for (AVAssetTrack *at2 in still ? @[] : [a tracksWithMediaType:AVMediaTypeAudio]) {
       if (i == aud.count) {
         [aud addObject:[c addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:(CMPersistentTrackID)(10 + i)]];
         [params addObject:[AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:aud[i]]];

@@ -70,7 +70,14 @@ pub struct Clip {
     pub crop: Crop = Crop {}
     /// Where the camera shows, if the recording has one: `corner`, `full` for nothing else, or `hidden`.
     pub camera: str = "corner"
+    /// One moment held still, without sound. It is a sliver of the recording at a tiny speed, so that
+    /// everything that turns timeline seconds into take seconds needs to know nothing about it.
+    pub still: bool = false
 }
+
+/// How much of a recording a held moment takes up, and how long it can last.
+priv const SLIVER: f64 = 0.0005
+pub const LONGEST_HOLD: f64 = 60.0
 
 @derive(std.Json, Eq)
 pub struct Style {
@@ -108,6 +115,9 @@ pub struct Project {
     pub voices: Vec<Voice> = []
     pub style: Style = Style {}
 }
+
+/// The least an edit may leave of this clip, in take seconds.
+priv fn Clip.least(c: Clip) -> f64 { if c.still { MIN_CLIP * c.speed } else { MIN_CLIP } }
 
 pub fn Clip.length(c: Clip) -> f64 { (c.end - c.start) / c.speed }
 
@@ -254,8 +264,8 @@ priv fn Project.open_gap(mut p: Project, t: f64) -> u64 fails { EditError } {
     let .Some((ix, src)) = p.locate(t) else { return p.clips.len() }
     let c = p.clips[ix].clone()
     // Close to an edge there is nothing worth splitting off.
-    if src - c.start < MIN_CLIP { return ix }
-    if c.end - src < MIN_CLIP { return ix + 1 }
+    if src - c.start < c.least() { return ix }
+    if c.end - src < c.least() { return ix + 1 }
     p.cut_clip(ix, src)
     ix + 1
 }
@@ -286,7 +296,8 @@ priv fn Project.take_clip(mut p: Project, ix: u64) -> Clip fails { EditError } {
 pub fn Project.split(mut p: Project, t: f64) -> u64 fails { EditError } {
     need_finite(t, "time")?
     let .Some((ix, src)) = p.locate(t) else { fail EditError { message: "The timeline is empty." } }
-    if src - p.clips[ix].start < MIN_CLIP || p.clips[ix].end - src < MIN_CLIP {
+    let least = p.clips[ix].least()
+    if src - p.clips[ix].start < least || p.clips[ix].end - src < least {
         fail EditError { message: "Too close to the edge of a clip to split." }
     }
     p.cut_clip(ix, src)
@@ -317,11 +328,41 @@ pub fn Project.move_clip(mut p: Project, id: u64, to: u64) fails { EditError } {
     p.insert_clip(to, move c)
 }
 
+/// Holds the picture still for `hold` seconds at timeline second `t`, and carries on after that.
+pub fn Project.freeze(mut p: Project, t: f64, hold: f64) -> u64 fails { EditError } {
+    need_finite(t, "seconds")?
+    if t < 0.0 || t > p.duration() + 0.001 { fail EditError { message: "That is not on the timeline." } }
+    let .Some((from, src)) = p.locate(t) else { fail EditError { message: "The timeline is empty." } }
+    let c = p.clips[from].clone()
+    if c.still { fail EditError { message: "The picture is frozen here already. Change how long it holds." } }
+    let n = p.clips.len()
+    let ix = p.open_gap(t)?
+    // Close to a cut nothing was split, and what holds is the picture at the cut.
+    let split = p.clips.len() > n
+    let start = if split { src } else if ix == from { c.start } else { c.end - SLIVER }
+    let id = p.fresh()
+    p.insert_clip(ix, Clip { id, start, end: start + SLIVER, still: true, volume: 1.0, speed: 1.0, ..c })
+    // What follows goes on where this ends, so nothing moves on screen.
+    if split { p.clips[ix + 1].start = start + SLIVER }
+    p.set_hold(id, hold)?
+    id
+}
+
+/// Changes how long a frozen clip lasts.
+pub fn Project.set_hold(mut p: Project, id: u64, hold: f64) fails { EditError } {
+    need_finite(hold, "hold")?
+    let ix = need_clip(p, id)?
+    if !p.clips[ix].still { fail EditError { message: "That clip is not frozen." } }
+    if hold < MIN_CLIP || hold > LONGEST_HOLD { fail EditError { message: "A picture can be held for 0.1 to 60 seconds." } }
+    p.clips[ix].speed = (p.clips[ix].end - p.clips[ix].start) / hold
+}
+
 /// Sets a clip's in and out points, in take seconds. Dragging past the media stops at its edge.
 pub fn Project.trim(mut p: Project, id: u64, start: f64, end: f64) fails { EditError } {
     need_finite(start, "start")?
     need_finite(end, "end")?
     let ix = need_clip(p, id)?
+    if p.clips[ix].still { fail EditError { message: "That clip is frozen. Change how long it holds instead." } }
     let ti = need_take(p, p.clips[ix].take)?
     let max = p.takes[ti].duration
     let s = std.num.clamp<f64>(start, 0.0, max - MIN_CLIP)
@@ -334,6 +375,7 @@ pub fn Project.trim(mut p: Project, id: u64, start: f64, end: f64) fails { EditE
 pub fn Project.set_speed(mut p: Project, id: u64, speed: f64) fails { EditError } {
     need_finite(speed, "speed")?
     let ix = need_clip(p, id)?
+    if p.clips[ix].still { fail EditError { message: "That clip is frozen. Change how long it holds instead." } }
     if speed < 0.25 || speed > 8.0 { fail EditError { message: "Speed must be between 0.25 and 8." } }
     p.clips[ix].speed = speed
 }
@@ -410,9 +452,9 @@ pub fn Project.cut_range(mut p: Project, from: f64, to: f64) fails { EditError }
         } else {
             let left_end = c.start + (lo - at) * c.speed
             let right_start = c.start + (hi - at) * c.speed
-            let left_ok = left_end - c.start >= MIN_CLIP
+            let left_ok = left_end - c.start >= c.least()
             if left_ok { kept.push(Clip { end: left_end, ..c.clone() }) }
-            if c.end - right_start >= MIN_CLIP {
+            if c.end - right_start >= c.least() {
                 let id = if left_ok { p.fresh() } else { c.id }
                 kept.push(Clip { id, start: right_start, ..c.clone() })
             }
@@ -573,6 +615,21 @@ pub fn Project.tighten(mut p: Project, max_pause: f64, fillers: bool) -> f64 fai
         }
         last = w.t1
         um0 = -1.0
+    }
+    // A picture held on purpose is not a pause.
+    let at: f64 = 0.0
+    for c in p.clips {
+        let end = at + c.length()
+        if c.still {
+            let left: Vec<(f64, f64)> = []
+            for (a, b) in cuts {
+                if b <= at || a >= end { left.push((a, b)); continue }
+                if a < at { left.push((a, at)) }
+                if b > end { left.push((end, b)) }
+            }
+            cuts = move left
+        }
+        at = end
     }
     let i = cuts.len()
     while i > 0 { // back to front, so earlier times stay valid
