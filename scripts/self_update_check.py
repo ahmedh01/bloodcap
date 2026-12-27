@@ -1,6 +1,6 @@
 """Lets a copy of BloodCap update itself from made-up releases. Usage: self_update_check.py FOLDER
 Needs any code signing identity; without one there is nothing to check a download against."""
-import json, os, plistlib, re, shutil, subprocess, sys
+import json, os, plistlib, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 root = os.path.abspath(sys.argv[1])
@@ -23,8 +23,8 @@ def version(path):
     return plistlib.load(open(f"{path}/Contents/Info.plist", "rb"))["CFBundleShortVersionString"]
 
 
-def case(name, want, now="1.9.0", tag="v1.10.0", inside=None, signer=None, spoil=None, asset=None, me=None):
-    """Offers `tag` to an app of version `now` and expects an answer that starts with `want`."""
+def offer(name, now, tag, inside=None, signer=None, spoil=None, asset=None, me=None):
+    """Makes an app of version `now` that finds `tag` when it looks for a new version."""
     here = os.path.join(root, name)
     mine, new = f"{here}/BloodCap.app", f"{here}/new/BloodCap.app"
     app(mine, now, me or ids[0])
@@ -35,11 +35,38 @@ def case(name, want, now="1.9.0", tag="v1.10.0", inside=None, signer=None, spoil
     subprocess.run(["ditto", "-c", "-k", "--keepParent", new, zip], check=True)
     feed = f"{here}/feed.json"
     json.dump({"tag_name": tag, "assets": [{"name": os.path.basename(zip), "browser_download_url": "file://" + zip}]}, open(feed, "w"))
-    env = {**os.environ, "BLOODCAP_FEED": "file://" + feed, "BLOODCAP_HOME": f"{here}/home"}
+    return here, mine, {**os.environ, "BLOODCAP_FEED": "file://" + feed, "BLOODCAP_HOME": f"{here}/home"}
+
+
+def case(name, want, now="1.9.0", tag="v1.10.0", **how):
+    """Offers `tag` to an app of version `now` and expects an answer that starts with `want`."""
+    here, mine, env = offer(name, now, tag, **how)
     said = subprocess.run([f"{mine}/Contents/MacOS/bloodcap", "self-update"], env=env, capture_output=True, text=True, timeout=60).stderr.strip()
     assert said.startswith(want), (name, said)
     assert version(mine) == (tag[1:] if want == "installed" else now), (name, said)
     assert not os.path.exists(f"{here}/.BloodCap-update"), (name, "left something behind")
+    subprocess.run(["codesign", "--verify", "--strict", mine], check=True)
+
+
+def quit_early():
+    """Quits the app, as the Dock and a restart of the Mac do, while a new version waits for Settings to be closed."""
+    here, mine, env = offer("quit early", "1.9.0", "v1.10.0")
+    p = subprocess.Popen([f"{mine}/Contents/MacOS/bloodcap", "look-check"], env=env, stderr=subprocess.DEVNULL)
+    try:
+        end = time.time() + 30
+        while not os.path.exists(f"{here}/.BloodCap-update/BloodCap.app/Contents/_CodeSignature/CodeResources"):
+            assert time.time() < end and p.poll() is None, "the app did not fetch the new version"
+            time.sleep(0.1)
+        time.sleep(4)  # it checks the signature, and would install by itself after 3 quiet seconds
+        assert version(mine) == "1.9.0", "it did not wait for Settings to be closed"
+        ask = f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({p.pid}).terminate"
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", ask], check=True, capture_output=True)
+        p.wait(15)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    assert version(mine) == "1.10.0", "quitting threw the new version away"
+    assert not os.path.exists(f"{here}/.BloodCap-update"), "quitting left something behind"
     subprocess.run(["codesign", "--verify", "--strict", mine], check=True)
 
 
@@ -59,6 +86,7 @@ def claim_newer(path):
 not_ours = "failed: The download is not signed"
 with ThreadPoolExecutor(4) as pool:
     for f in [
+        pool.submit(quit_early),
         pool.submit(case, "newer", "installed"),
         pool.submit(case, "same", "none", tag="v1.9.0"),
         pool.submit(case, "older", "none", tag="v1.8.9"),
@@ -71,3 +99,4 @@ with ThreadPoolExecutor(4) as pool:
     ]:
         f.result()
 print("ok   a copy updates itself, and refuses a version that is changed, unsigned, older or mislabelled")
+print("ok   a new version that is still waiting is installed when the app quits")

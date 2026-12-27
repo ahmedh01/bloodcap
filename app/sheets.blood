@@ -198,7 +198,7 @@ priv fn update_words(u: Update) -> str {
     match u.state {
         "checking" => "Looking…"
         "downloading" => "Downloading ${u.version}…"
-        "ready" => "${u.version} starts when you close this"
+        "ready" => "${u.version} is ready: press Done"
         "none" => "$VERSION is the newest"
         _ => "Version $VERSION"
     }

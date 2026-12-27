@@ -19,7 +19,8 @@ BloodCap to Applications. It needs a Mac with Apple Silicon and macOS 15 or late
 macOS asks for Screen Recording the first time you record; turn it on, then quit and open BloodCap again.
 
 BloodCap keeps itself up to date: it downloads the new version, checks that the same maker signed it, and opens it when
-you are not in the middle of something. Settings has a switch for that and a button to check now.
+you are not in the middle of something, or the next time you open BloodCap. To check now, choose Check for Updates in
+the BloodCap menu. Settings has a switch to turn this off.
 
 BloodCap is at an early stage, and so is Blood.
 

@@ -87,7 +87,9 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try {
             let verb = if args.len() > 0 { args[0].clone() } else { "" }
-            if verb == "" || verb.starts_with("-psn") { return provide { ui.WindowHost, ui.MacUnsafeHost } { run_app() } }
+            if verb == "" || verb.starts_with("-psn") { return provide { ui.WindowHost, ui.MacUnsafeHost } { run_app([]) } }
+            // For scripts/self_update_check.py: Check for Updates is chosen right away.
+            if verb == "look-check" { return provide { ui.WindowHost, ui.MacUnsafeHost } { run_app([.Menu { id: MENU_UPDATE }]) } }
             if verb == "ui-check" && args.len() == 2 { return provide { ui.WindowHost, ui.MacUnsafeHost } { ui_check(args[1]) } }
             if verb == "mcp" {
                 try { serve_mcp(args.len() > 1 && args[1] == "updated")? } catch { std.sys.IoError { .. } => return 1 }

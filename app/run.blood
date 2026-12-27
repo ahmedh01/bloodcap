@@ -1022,13 +1022,15 @@ priv fn App.start(mut a: App) needs { std.sys.Host } {
     a.list()
 }
 
-pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
+/// `first` is done as soon as it is open.
+pub fn run_app(move first: Vec<Msg>) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     let a = App.new()
     let d = Desk {}
     a.start()
     a.resume()
+    for m in move first { a.todo.push(m) }
     Engine.menu_open()
     while r.next(mut a, { a, mut sh => shell(a, mut sh, a.playing || a.stale || a.drag is .Some(_) || a.moving_panel()) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
         a.now_ns = r.now_ns()
@@ -1053,6 +1055,7 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
         }
     }
     a.save()
+    let _ = Engine.update_put() // a new version that was still waiting for a quiet moment
     0
 }
 
