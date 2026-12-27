@@ -5,6 +5,8 @@ namespace studio
 
 /// The one place the product name lives.
 pub const PRODUCT: str = "BloodCap"
+/// Counts up with every release. The app, its helper and the download all take it from here.
+pub const VERSION: str = "0.2.0"
 
 /// Shortest clip an edit may leave behind, in source seconds.
 pub const MIN_CLIP: f64 = 0.1

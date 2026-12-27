@@ -58,7 +58,7 @@ pub fn handle(line: str) -> Option<str> needs { Engine, std.sys.Host } {
         if method == "initialize" {
             let asked = if m.opt_field("params")? is .Some(q) { q.str_or("protocolVersion", "")? } else { "" }
             let version = if asked == "2024-11-05" || asked == "2025-03-26" || asked == "2025-06-18" { asked } else { "2025-06-18" }
-            return .Some(result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"bloodcap\",\"version\":\"0.1.0\"},\"instructions\":${std.json.encode<str>(GUIDE)}}"))
+            return .Some(result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"bloodcap\",\"version\":\"$VERSION\"},\"instructions\":${std.json.encode<str>(GUIDE)}}"))
         }
         if method == "ping" { return .Some(result(id, "{}")) }
         if method == "tools/list" { return .Some(result(id, tool_list())) }

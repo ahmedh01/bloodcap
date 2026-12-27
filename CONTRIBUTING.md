@@ -38,6 +38,18 @@ It records, edits, plays and exports for real, using a made-up picture in place 
 windows while it runs. It works in a temporary folder and leaves your own projects alone. The last line says where its
 files are, including pictures of the windows in `ui/`.
 
+## Make a release
+
+For maintainers. Raise `VERSION` in `core/model.blood` and commit it. Then:
+
+```bash
+scripts/release.sh
+```
+
+It makes `build/release/BloodCap-VERSION.dmg`, signed and approved by Apple, and publishes nothing. It needs a
+"Developer ID Application" certificate, and once `xcrun notarytool store-credentials bloodcap`. With `--try` it makes
+the file without Apple's approval, which is enough to test it on your own Mac.
+
 ## Send a pull request
 
 - For anything big, open an issue first so we can agree on the approach.

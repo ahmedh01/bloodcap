@@ -6,11 +6,12 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 APP="${APP:-build/BloodCap.app}"
 blood build -o build/bloodcap
+VERSION="$(build/bloodcap version 2>&1)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp build/bloodcap "$APP/Contents/MacOS/bloodcap"
 cp assets/AppIcon.icns "$APP/Contents/Resources/"
-cat > "$APP/Contents/Info.plist" <<'P'
+cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -20,8 +21,8 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>bloodcap</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>BloodCap records the screen or window you pick.</string>
@@ -38,6 +39,11 @@ cat > build/entitlements.plist <<'P'
 <key>com.apple.security.device.camera</key><true/>
 </dict></plist>
 P
-codesign --force --sign "${SIGN_ID:--}" --entitlements build/entitlements.plist "$APP"
+# With an identity it is signed as strictly as a release, so that both behave the same. Only a release needs
+# Apple's proof of when it was signed.
+STRICT=()
+[ -z "${SIGN_ID:-}" ] || STRICT=(--options runtime)
+case "${SIGN_ID:-}" in "Developer ID Application"*) STRICT+=(--timestamp) ;; esac
+codesign --force --sign "${SIGN_ID:--}" ${STRICT[@]+"${STRICT[@]}"} --entitlements build/entitlements.plist "$APP"
 codesign --verify --strict "$APP"
 echo "ok: $APP"
