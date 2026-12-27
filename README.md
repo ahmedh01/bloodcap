@@ -2,6 +2,10 @@
 
 Record it. Fix it. Post it.
 
+<a href="https://evidence.cygnis.dev/bloodcap/bloodcap-trailer-github.mp4"><img src="docs/trailer.webp" width="100%" alt="Moments from the BloodCap trailer: recording a page about Jupiter, adding more clips, and rewinding to retake a mistake"></a>
+
+**[▶ Watch the trailer with sound](https://evidence.cygnis.dev/bloodcap/bloodcap-trailer-github.mp4)** (40 seconds). Space imagery: NASA/JPL-Caltech.
+
 A screen recorder and editor for macOS, written in [Blood](https://blood-lang.org). Pause and resume a
 recording, and add another clip to the timeline whenever you like: at the end or right at the playhead.
 
