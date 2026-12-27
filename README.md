@@ -7,9 +7,19 @@ recording, and add another clip to the timeline whenever you like: at the end or
 
 ![The BloodCap editor: a preview, a timeline with three clips and their zooms, and the Look tab](docs/editor.png)
 
-BloodCap is at an early stage, and so is Blood. There is no ready-made download yet: you build it yourself.
+## Download
 
-## Build and open
+**[Download BloodCap](https://github.com/ahmedh01/bloodcap/releases/latest)**: get the `.dmg`, open it, and drag
+BloodCap to Applications. It needs a Mac with Apple Silicon and macOS 15 or later.
+
+macOS asks for Screen Recording the first time you record; turn it on, then quit and open BloodCap again.
+
+BloodCap keeps itself up to date: it downloads the new version, checks that the same maker signed it, and opens it when
+you are not in the middle of something. Settings has a switch for that and a button to check now.
+
+BloodCap is at an early stage, and so is Blood.
+
+## Build it yourself
 
 You need:
 
@@ -27,15 +37,13 @@ To update, run it again. An open BloodCap closes and opens again on the same pro
 afresh. If it is recording or exporting, the script waits for up to two minutes first. AI agents move on to the new
 version without a new session.
 
-A copy signed with a certificate also updates itself once there are releases: it downloads the new version, checks that
-the same maker signed it, and opens it when you are not in the middle of something. Settings has a switch for that and a
-button to check now. A copy without a certificate only updates when you run the script.
+A copy you build does not turn into the downloaded one: BloodCap only installs updates from the maker that signed it.
 
 To try a build without installing it, run `scripts/bundle.sh`, which makes `build/BloodCap.app`.
 
-macOS asks for Screen Recording the first time you
-record; turn it on, then quit and open BloodCap again. A rebuild signed ad hoc makes macOS ask again. To
-avoid that, set `SIGN_ID` to one of the names from `security find-identity -v -p codesigning`.
+A rebuild signed ad hoc makes macOS ask for its permissions again. To avoid that, set `SIGN_ID` to one of the names
+from `security find-identity -v -p codesigning`. If BloodCap is switched on in System Settings but still asks, the entry
+belongs to a copy with another signature: remove it from the list with the minus button and allow BloodCap again.
 
 Projects live in `~/Movies/BloodCap`.
 
