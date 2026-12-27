@@ -1,0 +1,123 @@
+/// A voice recorded over the finished video. It is a sound file of its own in `voices`, and hangs on to the
+/// moment of a recording it starts at, so it moves along when clips are cut or moved.
+namespace studio
+
+@derive(std.Json, Eq)
+pub struct Voice {
+    pub id: u64
+    pub file: str
+    /// How long the file is, and the part of it that plays.
+    pub seconds: f64
+    pub start: f64 = 0.0
+    pub end: f64
+    /// Where it starts: a take and a second in it.
+    pub take: str
+    pub at: f64
+    pub volume: f64 = 1.0
+    /// Turn the video's own sound down meanwhile.
+    pub duck: bool = true
+}
+
+/// A voice with the timeline seconds it plays at.
+@derive(std.Json, Eq)
+pub struct Speaking { pub id: u64, pub t0: f64, pub t1: f64 }
+
+priv const SHORTEST: f64 = 0.3
+
+pub fn voice_path(dir: str, file: str) -> str { "$dir/voices/$file" }
+
+pub fn Project.find_voice(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.voices.len() { if p.voices[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Adds a voice whose file is in place. `at` is the timeline second its file starts at, which may be before
+/// `from`, where it should start to play.
+pub fn Project.add_voice(mut p: Project, file: str, seconds: f64, at: f64, from: f64) -> u64 fails { EditError } {
+    if !(std.f64.is_finite(seconds) && std.f64.is_finite(at) && std.f64.is_finite(from)) { fail EditError { message: "The time must be a number." } }
+    let t = std.num.max<f64>(std.num.max<f64>(at, from), 0.0)
+    let start = t - at
+    if seconds - start < SHORTEST { fail EditError { message: "That is too short for a voice." } }
+    if t > p.duration() - 0.1 { fail EditError { message: "That is after the end of the video." } }
+    let .Some((ix, src)) = p.locate(t) else { fail EditError { message: "The timeline is empty." } }
+    let id = p.next_id
+    p.next_id += 1
+    p.voices.push(Voice { id, file: file.clone(), seconds, start, end: seconds, take: p.clips[ix].take.clone(), at: src })
+    id
+}
+
+pub fn Project.remove_voice(mut p: Project, id: u64) fails { EditError } {
+    if p.find_voice(id) is .None { fail EditError { message: "There is no voice $id." } }
+    let kept: Vec<Voice> = []
+    for v in p.voices { if v.id != id { kept.push(v.clone()) } }
+    p.voices = move kept
+}
+
+/// The timeline second a take's second plays at. If it was cut out, the next one that was not.
+priv fn Project.plays_at(p: Project, take: str, src: f64) -> Option<f64> {
+    let next: Option<(f64, f64)> = .None
+    let last: Option<f64> = .None
+    let at: f64 = 0.0
+    for c in p.clips {
+        if c.take == take {
+            if src >= c.start - 0.0001 && src < c.end { return .Some(at + std.num.max<f64>(src - c.start, 0.0) / c.speed) }
+            if c.start > src { let sooner = if next is .Some((s, _)) { c.start < s } else { true }; if sooner { next = .Some((c.start, at)) } }
+            last = .Some(at + c.length())
+        }
+        at += c.length()
+    }
+    if next is .Some((_, t)) { return .Some(t) }
+    last
+}
+
+/// Every voice whose recording is on the timeline, in the order they start.
+pub fn Project.spoken(p: Project) -> Vec<Speaking> {
+    let out: Vec<Speaking> = []
+    let roof = p.duration()
+    for v in p.voices {
+        if p.plays_at(v.take, v.at) is .Some(t) {
+            let t0 = std.num.max<f64>(std.num.min<f64>(t, roof - 0.1), 0.0)
+            out.push(Speaking { id: v.id, t0, t1: std.num.min<f64>(t0 + v.end - v.start, roof) })
+        }
+    }
+    out.sort_by { a, b => if a.t0 < b.t0 || (a.t0 == b.t0 && a.id < b.id) { Ordering.Less } else { Ordering.Greater } }
+    out
+}
+
+/// Moves a voice to start at another timeline second.
+pub fn Project.move_voice(mut p: Project, id: u64, t: f64) {
+    let .Some(i) = p.find_voice(id) else { return }
+    let to = std.num.clamp<f64>(t, 0.0, std.num.max<f64>(p.duration() - 0.1, 0.0))
+    if p.locate(to) is .Some((ix, src)) { p.voices[i].take = p.clips[ix].take.clone(); p.voices[i].at = src }
+}
+
+/// Drags a voice, or cuts off one end of it, by `by` seconds.
+pub fn drag_voice(mut p: Project, id: u64, part: Part, by: f64) {
+    let .Some(i) = p.find_voice(id) else { return }
+    let was: f64 = 0.0
+    for s in p.spoken() { if s.id == id { was = s.t0 } }
+    let v = p.voices[i].clone()
+    match part {
+        .Body => p.move_voice(id, was + by)
+        .Right => p.voices[i].end = std.num.clamp<f64>(v.end + by, v.start + SHORTEST, v.seconds)
+        .Left => {
+            let start = std.num.clamp<f64>(v.start + by, std.num.max<f64>(v.start - was, 0.0), v.end - SHORTEST)
+            p.voices[i].start = start
+            p.move_voice(id, was + start - v.start)
+        }
+    }
+}
+
+/// A file name in `voices` that nobody uses, also not one an undo may bring back.
+pub fn new_voice_file(dir: str, ending: str) -> str needs { std.sys.Fs } fails { EditError } {
+    try { std.sys.Fs.make_dir_all("$dir/voices")? } catch { e => fail EditError { message: "Could not make a folder for the voice: ${e.kind}" } }
+    let taken: Vec<str> = []
+    for e in std.sys.Fs.list("$dir/voices") ?? [] { taken.push(e.name.clone()) }
+    let n: u64 = 1
+    loop {
+        let free = true
+        for t in taken { if t.starts_with("voice-$n.") { free = false } }
+        if free { return "voice-$n.$ending" }
+        n += 1
+    }
+}

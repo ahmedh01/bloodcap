@@ -206,12 +206,76 @@ priv fn panel_spot() -> ui.app.Point needs { Engine } {
     ui.app.Point { x: Engine.panel_x(w, h).to_f32(), y: Engine.panel_y(w, h).to_f32() }
 }
 
+// ---- a voice over the video ----
+
+priv fn App.start_talking(mut a: App) needs { Engine, std.sys.Host } fails { EditError } {
+    if a.rec is .Some(_) || a.picking { fail EditError { message: "Stop the recording first." } }
+    let whole = a.p.duration()
+    if whole < 1.0 { fail EditError { message: "Record something to talk over first." } }
+    let from = if a.playhead > whole - 0.5 { 0.0 } else { a.playhead }
+    let until = whole
+    for s in a.p.spoken() {
+        if s.t0 <= from + 0.05 && s.t1 > from + 0.05 { fail EditError { message: "There is a voice here already. Move past it, or delete it first." } }
+        if s.t0 > from { until = std.num.min<f64>(until, s.t0) }
+    }
+    if until - from < 0.5 { fail EditError { message: "There is no room before the next voice." } }
+    if !a.cfg.synthetic {
+        let allowed = Engine.perm(1u32)
+        if allowed == 0u32 { Engine.perm_request(1u32); fail EditError { message: "Allow the microphone, then press Voice again." } }
+        if allowed != 1u32 { fail EditError { message: "macOS blocks the microphone. Allow $PRODUCT in System Settings, Privacy & Security, Microphone." } }
+        a.mics = mics()
+    }
+    a.sheet = .Closed
+    let file = new_voice_file(a.dir, "m4a")?
+    if Engine.voice_open(voice_path(a.dir, file), a.mics.used(a.cfg.mic_id), if a.cfg.synthetic { 1u32 } else { 0u32 }) != 0 { fail EditError { message: "There is no microphone to use." } }
+    Engine.preview_pause()
+    a.playing = false
+    a.playhead = from
+    Engine.preview_seek(from)
+    a.level = 0.0
+    a.voicing = .Some(Voicing { file, from, until, begin_ns: a.now_ns + a.set.countdown * SECOND })
+}
+
+priv fn App.stop_talking(mut a: App, keep: bool) needs { Engine, std.sys.Fs } fails { EditError } {
+    let held = std.mem.replace<Option<Voicing>>(mut a.voicing, .None)
+    let .Some(x) = move held else { return }
+    let got: Option<Voiced> = if keep && x.going { voice_stop() } else { Engine.voice_drop(); .None }
+    Engine.preview_pause()
+    a.playing = false
+    if !keep || !x.going { return }
+    let .Some(h) = got else { fail EditError { message: "The microphone recorded nothing." } }
+    let id: u64 = 0
+    a.edit("") { mut p =>
+        id = p.add_voice(x.file, h.seconds, h.at, x.from)?
+        if p.find_voice(id) is .Some(i) { p.voices[i].end = std.num.min<f64>(h.seconds, p.voices[i].start + x.until - x.from) }
+    }?
+    a.on(.PickVoice { id })
+}
+
+/// Starts the video when the countdown is over, and stops at the end of it.
+priv fn App.tend_talking(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } {
+    let .Some(x) = a.voicing else { return }
+    a.hear(Engine.mic_level())
+    if !x.going {
+        if a.now_ns < x.begin_ns || a.stale || a.drag is .Some(_) { return }
+        Engine.preview_play()
+        Engine.voice_go()
+        a.playing = true
+        d.hot_until = a.now_ns + SECOND
+        a.voicing = .Some(Voicing { going: true, ..x.clone() })
+        return
+    }
+    if a.playing && a.playhead < x.until - 0.02 { return }
+    let bad: Option<str> = try { a.stop_talking(true)?; .None } catch { e => .Some(e.message.clone()) }
+    note_error(mut a, bad)
+}
+
 priv fn App.keep_settings(a: App) needs { std.sys.Fs, std.sys.Env } {
     save_settings(Settings { mic: a.cfg.mic, mic_id: a.cfg.mic_id.clone(), mic_name: a.mic_name.clone(), system: a.cfg.system, keys: a.cfg.keys, camera: a.cfg.camera.clone(), area: a.area, short: a.short, ..a.set.clone() })
 }
 
 priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Engine, std.sys.Host } fails { EditError } {
-    if a.rec is .Some(_) { fail EditError { message: "Already recording." } }
+    if a.rec is .Some(_) || a.voicing is .Some(_) { fail EditError { message: "Already recording." } }
     if !a.cfg.synthetic && Engine.perm(0u32) != 1u32 { a.screen_ok = false; fail EditError { message: "Screen Recording permission is off for $PRODUCT." } }
     if a.dir.len() == 0 {
         let dir = create("Recording ${list_projects().len() + 1}")?
@@ -522,7 +586,7 @@ priv fn App.record_from_menu(mut a: App, mut d: Desk, way: u64, add: bool) needs
 
 priv fn App.menu_pick(mut a: App, mut d: Desk, id: u64) needs { Engine, std.sys.Host } fails { EditError } {
     if id == MENU_QUIT { a.quitting = true; return }
-    if a.picking { return }
+    if a.picking || a.voicing is .Some(_) { return }
     if a.rec is .Some(r) {
         // What the menu showed may be a moment old.
         if r.stopping { return }
@@ -572,6 +636,8 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             if Engine.preview_playing() == 1u32 { Engine.preview_pause(); a.playing = false } else { Engine.preview_play(); a.playing = true }
             d.hot_until = a.now_ns + SECOND
         }
+        .Talk => if a.voicing is .Some(_) { a.stop_talking(true)? } else { a.start_talking()? }
+        .TalkDrop => a.stop_talking(false)?
         .SeekTo { t } => { Engine.preview_seek(t); d.hot_until = a.now_ns + SECOND }
         .Sheet { sheet } => {
             if a.rec is .Some(_) { return }
@@ -824,6 +890,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
         }
     }
     a.tend_mic(mut d)
+    a.tend_talking(mut d)
     if a.picking {
         if area_choice() is .Some(got) {
             a.picking = false
@@ -853,7 +920,9 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
     }
     if a.now_ns >= d.next_beat { d.next_beat = a.now_ns + SECOND; beat(); a.move_on(d) }
     if a.dir.len() == 0 { return 0 }
-    if a.stale && a.drag is .None && a.now_ns >= d.last_load + SECOND / 25 { a.refresh(mut d) }
+    // An agent may edit while somebody talks to the video; showing that waits until they are done.
+    let talking = if a.voicing is .Some(x) { x.going } else { false }
+    if a.stale && !talking && a.drag is .None && a.now_ns >= d.last_load + SECOND / 25 { a.refresh(mut d) }
     if a.playing || a.now_ns < d.hot_until {
         if a.playing {
             a.playhead = std.num.min<f64>(Engine.preview_time(), a.p.duration())
@@ -899,7 +968,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<Win, Msg>, hot: bool) {
             })
         }
     }
-    sh.every("turn", std.time.millis(if hot { 8 } else if a.listening && !recording { 50 } else if recording || a.picking { 80 } else { 200 }), .Tick)
+    sh.every("turn", std.time.millis(if hot { 8 } else if a.voicing is .Some(_) || (a.listening && !recording) { 50 } else if recording || a.picking { 80 } else { 200 }), .Tick)
 }
 
 pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
@@ -941,6 +1010,7 @@ pub fn run_app() -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafe
         if shot != 0 { let _ = r.with_window(.Card) { mut w => { let _ = w.bind_external(ui.ExternalSlot { raw: CARD_SLOT }, .PixelBuffer, shot, true) } } }
         if px != 0 || busy(a, d) || a.listening || a.rec is .Some(_) || a.exporting is .Some(_) { r.invalidate_all() }
     }
+    if a.voicing is .Some(_) { let _: Option<()> = try a.stop_talking(true) } // quitting keeps it too
     if a.rec is .Some(rec) {
         // Quitting mid-recording still keeps the take.
         if rec.begun { Engine.rec_stop() }
@@ -1059,6 +1129,46 @@ priv fn check_redone(a: App, what: str) fails { EditError } {
     }
 }
 
+/// Talks over a finished project from second 1 for 3 seconds, and once more to change its mind. The made-up
+/// microphone beeps at every whole second of the video. For scripts/check.sh, which listens to the result.
+pub fn voice_check(dir: str) needs { Engine, std.sys.Host } fails { EditError } {
+    let a = App.new()
+    let d = Desk {}
+    a.cfg.synthetic = true
+    a.set.countdown = 1
+    a.open(dir)
+    a.run_until(mut d, 0.5) { _a => false }
+    a.on(.SeekTo { t: 1.0 })
+    a.playhead = 1.0
+    a.run_until(mut d, 0.5) { _a => false }
+    let was = a.p.clone()
+    a.on(.Talk)
+    a.run_until(mut d, 2.0) { _a => false }
+    a.on(.Delete)
+    a.on(.TalkDrop)
+    a.run_until(mut d, 0.3) { _a => false }
+    if a.voicing is .Some(_) || a.p != was || (std.sys.Fs.list("$dir/voices") ?? []).len() != 0 { fail EditError { message: "Cancelling a voice left something behind: ${a.toast}" } }
+    a.playhead = 1.0
+    a.on(.Talk)
+    a.run_until(mut d, 8.0) { a => a.playhead >= 4.0 }
+    a.on(.Play)
+    a.run_until(mut d, 1.0) { a => a.voicing is .None && !a.unsaved }
+    let all = a.p.spoken()
+    if all.len() != 1 { fail EditError { message: "No voice was kept: ${a.toast}" } }
+    if std.f64.abs(all[0].t0 - 1.0) > 0.06 || std.f64.abs(all[0].t1 - 4.0) > 0.25 { fail EditError { message: "The voice plays from ${all[0].t0} to ${all[0].t1}." } }
+    if a.voice != all[0].id || a.playing { fail EditError { message: "The app did not stop on the new voice." } }
+    a.playhead = 2.0
+    a.on(.Talk)
+    a.run_until(mut d, 0.2) { _a => false }
+    if a.voicing is .Some(_) { fail EditError { message: "It recorded a voice over another one." } }
+    // To the end of the video, where it stops by itself.
+    a.playhead = a.p.duration() - 1.5
+    a.on(.Talk)
+    a.run_until(mut d, 6.0) { a => a.voicing is .None && a.p.voices.len() == 2 }
+    if a.p.voices.len() != 2 { fail EditError { message: "It did not stop at the end of the video: ${a.toast}" } }
+    a.save()
+}
+
 /// Runs the real app off screen through a scripted session and saves pictures of it.
 pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
     let r = ui.app.Runner.open_headless<Win, Msg>()
@@ -1074,6 +1184,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
     let looks: u64 = 0
     let crops: u64 = 0
     let undone: u64 = 0
+    let talks: u64 = 0
     let since = mono_ns()
     let begun = since
     while r.next(mut a, { a, mut sh => shell(a, mut sh, true) }, { id, a, mut v => draw_window(id, a, mut v) }, { mut a, move m, mut _c => a.on(move m) }) {
@@ -1113,7 +1224,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => if crops == 0 { "clip" } else if crops == 1 { "cropping" } else if crops == 2 { "cropped" } else if crops == 3 { "aiming" } else { "aimed" }, 4 => if a.sheet is .Settings { "settings" } else { "zoom" }, 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => if crops == 0 { "clip" } else if crops == 1 { "cropping" } else if crops == 2 { "cropped" } else if crops == 3 { "aiming" } else { "aimed" }, 4 => if a.sheet is .Settings { "settings" } else if talks == 0 { "zoom" } else if talks == 1 { "talking" } else { "voice" }, 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture.starts_with("hud") || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else if picture == "asking" { .Ask } else { .Main }
@@ -1146,6 +1257,18 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                 a.on(.PickZoom { id: a.p.takes[0].zooms[0].id })
             }
             4 => {
+                if talks < 2 {
+                    if talks == 0 { a.set.countdown = 0; a.playhead = 1.0 }
+                    talks += 1
+                    a.on(.Talk)
+                    continue
+                }
+                if talks == 2 {
+                    talks = 3
+                    if a.p.voices.len() != 1 || a.voice == 0 { std.sys.Stdio.eprintln("ui-check: no voice was recorded: ${a.toast}"); return 1 }
+                    a.on(.Undo)
+                    a.set.countdown = 3
+                }
                 if !(a.sheet is .Settings) {
                     a.on(.Sheet { sheet: .Settings })
                     a.on(.Countdown { seconds: 0 })

@@ -40,6 +40,8 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "set_style", about: "Change how the whole video looks. Give only what should change.", props: "$P${word("aspect", "16:9 for YouTube, 9:16 for shorts and reels, 1:1 or 4:5")}${word("framing", "fit shows the whole picture; fill crops to the frame and follows the pointer, best for 9:16")}${word("background", "Background name from get_timeline")}${num("padding", "0 to 0.2")}${num("corners", "0 to 0.06")}${num("shadow", "0 to 1")}${num("pointer_size", "0 hides it, 1 is normal, 3 is largest")}${flag("camera", "Show the camera in its corner")}${num("camera_size", "0.1 to 0.5")}${flag("captions", "Burn in captions. Needs a transcript")}${num("caption_size", "0.02 to 0.09")}${flag("keys", "Show the shortcuts and special keys that were pressed, if the recording has them")}${num("keys_size", "0.025 to 0.12")}${word("keys_place", "top-left, top, top-right, bottom-left, bottom or bottom-right")}", needed: "[\"project\"]" }
         Tool { name: "add_text", about: "Show words on screen for a stretch of time, inside one recording. Put *stars* around words to colour them. Words slide in, so leave them up for at least 2 seconds.", props: "$P${num("from", "Timeline seconds")}${num("to", "Timeline seconds")}${word("text", "Short: it should fit on one line. In a title, | starts a smaller second line")}${word("place", "bottom (default), top, or title for a full card that covers the picture")}", needed: "[\"project\",\"from\",\"to\",\"text\"]" }
         Tool { name: "delete_text", about: "Remove words from the screen.", props: "$P${num("id", "From words_on_screen in get_timeline")}", needed: "[\"project\",\"id\"]" }
+        Tool { name: "add_voice", about: "Put a sound file with a voice over the video, such as a narration. It stays with the moment it starts at when clips are cut or moved, and the video's own sound goes down meanwhile. The user can also record one in the app.", props: "$P${word("path", "Full path of the sound file")}${num("at", "Timeline seconds it starts at")}${num("volume", "0 to 2, default 1")}${flag("turn_video_down", "Default true")}", needed: "[\"project\",\"path\",\"at\"]" }
+        Tool { name: "delete_voice", about: "Remove a voice recorded or put over the video.", props: "$P${num("voice", "Voice id")}", needed: "[\"project\",\"voice\"]" }
         Tool { name: "cut_waits", about: "Cut the stretches where nothing on the screen changes and the mouse rests, such as the time an agent spends thinking. Do this before adding zooms and words.", props: "$P${num("keep", "Seconds of each still stretch to leave in. Default 0.7")}", needed: "[\"project\"]" }
         Tool { name: "get_transcript", about: "Read what is said, with timeline seconds for each word.", props: P.clone(), needed: "[\"project\"]", reads: true }
         Tool { name: "transcribe", about: "Turn speech into words on this Mac. Needs the BloodCap app open. Waits for the result.", props: P.clone(), needed: "[\"project\"]" }
@@ -109,7 +111,9 @@ priv struct ZoomView { zoom: u64, from: f64, to: f64, scale: f64, follows_pointe
 @derive(std.Json)
 priv struct TakeView { take: str, name: str, seconds: f64, width: u64, height: u64, has_camera: bool, has_sound: bool, words: u64 }
 @derive(std.Json)
-priv struct TimelineView { name: str, seconds: f64, clips: Vec<ClipView>, zooms: Vec<ZoomView>, words_on_screen: Vec<Shown>, takes: Vec<TakeView>, style: Style, backgrounds: Vec<str> }
+priv struct VoiceView { voice: u64, from: f64, to: f64, volume: f64, turns_video_down: bool }
+@derive(std.Json)
+priv struct TimelineView { name: str, seconds: f64, clips: Vec<ClipView>, zooms: Vec<ZoomView>, words_on_screen: Vec<Shown>, voices: Vec<VoiceView>, takes: Vec<TakeView>, style: Style, backgrounds: Vec<str> }
 
 priv fn round3(x: f64) -> f64 { std.f64.round(x * 1000.0) / 1000.0 }
 
@@ -133,7 +137,9 @@ pub fn timeline_json(p: Project) -> str {
     }
     for t in p.takes { takes.push(TakeView { take: t.id.clone(), name: t.name.clone(), seconds: round3(t.duration), width: t.width, height: t.height, has_camera: t.camera.len() > 0, has_sound: t.audio_tracks > 0, words: t.words.len() }) }
     for b in backdrops() { names.push(b.name.clone()) }
-    std.json.encode<TimelineView>(TimelineView { name: p.name.clone(), seconds: round3(at), clips, zooms, words_on_screen: p.shown_lines(), takes, style: p.style.clone(), backgrounds: names })
+    let voices: Vec<VoiceView> = []
+    for s in p.spoken() { if p.find_voice(s.id) is .Some(i) { voices.push(VoiceView { voice: s.id, from: round3(s.t0), to: round3(s.t1), volume: p.voices[i].volume, turns_video_down: p.voices[i].duck }) } }
+    std.json.encode<TimelineView>(TimelineView { name: p.name.clone(), seconds: round3(at), clips, zooms, words_on_screen: p.shown_lines(), voices, takes, style: p.style.clone(), backgrounds: names })
 }
 
 @derive(std.Json)
@@ -333,6 +339,18 @@ pub fn run_tool(name: str, a: std.json.Cursor) -> Reply needs { Engine, std.sys.
         let take = import_take(dir, load(dir)?, path)?
         let id = update(dir) { mut p => p.add_take(move take, at)? }?
         return after(dir, "Imported as clip $id.")?
+    }
+    if name == "add_voice" {
+        let id = import_voice(dir, need_text(a, "path")?, need_num(a, "at")?)?
+        let volume = std.num.clamp<f64>(opt_num(a, "volume")? ?? 1.0, 0.0, 2.0)
+        let duck = opt_flag(a, "turn_video_down")? ?? true
+        update(dir) { mut p => if p.find_voice(id) is .Some(i) { p.voices[i].volume = volume; p.voices[i].duck = duck } }?
+        return said("Added voice $id.")
+    }
+    if name == "delete_voice" {
+        let id = need_id(a, "voice")?
+        update(dir) { mut p => p.remove_voice(id)? }?
+        return said("Deleted voice $id.")
     }
     if name == "add_from_project" {
         let other = project_arg(a, "from_project")?

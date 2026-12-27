@@ -583,3 +583,31 @@ test "another project's clips come as they are edited there, and nothing clashes
     let came = q.bring(from, [Moved { was: "a", now: "take-8" }], .Some(1.0))?
     assert came == 1 && q.clips.len() == was.clips.len() + 2 && q.clips[1].take == "take-8" && close(q.clips[1].length(), 10.0)
 }
+
+test "a voice moves along with the moment it was recorded at" {
+    let p = two_takes()?
+    let id = p.add_voice("voice-1.m4a", 3.5, 1.9, 2.0)?
+    let s = p.spoken()
+    assert s.len() == 1 && close(s[0].t0, 2.0) && close(s[0].t1, 5.4)
+    p.cut_range(0.0, 1.0)?
+    assert close(p.spoken()[0].t0, 1.0)
+    p.set_speed(p.clips[0].id, 2.0)?
+    assert close(p.spoken()[0].t0, 0.5) && close(p.spoken()[0].t1, 3.9)
+    p.set_speed(p.clips[0].id, 1.0)?
+    // Its own moment is cut out: it starts at what is left after it.
+    p.cut_range(0.5, 1.5)?
+    assert close(p.spoken()[0].t0, 0.5)
+    drag_voice(mut p, id, .Body, 9.0)
+    assert close(p.spoken()[0].t0, 9.5) && p.voices[0].take == "b"
+    drag_voice(mut p, id, .Left, 1.0)
+    assert close(p.spoken()[0].t0, 10.5) && close(p.voices[0].start, 1.1)
+    drag_voice(mut p, id, .Right, 99.0)
+    assert close(p.voices[0].end, 3.5) && close(p.spoken()[0].t1, p.duration())
+    let was = p.clone()
+    let bad = try { let _ = p.add_voice("x", 3.0, 99.0, 99.0)?; "" } catch { e => e.message.clone() }
+    assert bad.len() > 0 && p == was
+    p.remove_voice(id)?
+    assert p.spoken().len() == 0
+    let old = std.json.decode<Project>("{\"name\":\"before voices\"}")?
+    assert old.voices.len() == 0
+}

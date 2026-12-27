@@ -340,6 +340,9 @@ pub struct PlanWord { pub t0: f64, pub text: str }
 pub struct PlanCaption { pub t0: f64, pub t1: f64, pub words: Vec<PlanWord> }
 
 @derive(std.Json)
+pub struct PlanVoice { pub file: str, pub at: f64, pub start: f64, pub len: f64, pub volume: f64, pub duck: bool }
+
+@derive(std.Json)
 pub struct PlanLine { pub t0: f64, pub t1: f64, pub text: str, pub place: str }
 
 @derive(std.Json)
@@ -358,6 +361,7 @@ pub struct Plan {
     pub captionSize: f64
     pub camera: PlanCamera
     pub clips: Vec<PlanClip>
+    pub voices: Vec<PlanVoice>
     pub captions: Vec<PlanCaption>
     pub lines: Vec<PlanLine>
     pub keys: Vec<PlanLine>
@@ -423,6 +427,11 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
             crop: if c.crop.whole() { [] } else { [c.crop.x, c.crop.y, c.crop.w, c.crop.h] }
         })
     }
+    let voices: Vec<PlanVoice> = []
+    for s in p.spoken() { if p.find_voice(s.id) is .Some(i) {
+        let v = p.voices[i]
+        voices.push(PlanVoice { file: voice_path(dir, v.file), at: s.t0, start: v.start, len: s.t1 - s.t0, volume: v.volume, duck: v.duck })
+    } }
     let lines: Vec<PlanLine> = []
     for l in p.shown_lines() { lines.push(PlanLine { t0: l.t0, t1: l.t1, text: l.text.clone(), place: l.place.clone() }) }
     let looks = backdrops()
@@ -432,7 +441,7 @@ pub fn make_plan(p: Project, dir: str, short_side: u64, fps: u64) -> Plan {
         w, h, fps, accent: ACCENT, background: looks[look].colors.clone()
         radius: p.style.radius, shadow: p.style.shadow, cursor: p.style.cursor, captionSize: p.style.caption_size
         camera: PlanCamera { round: p.style.camera_round, corner: p.style.camera_corner, size: p.style.camera_size }
-        clips: move clips, lines: move lines
+        clips: move clips, voices: move voices, lines: move lines
         keys: if p.style.keys { p.shown_keys() } else { [] }, keysSize: p.style.keys_size
         captions: if p.style.captions { phrases(p.transcript(), if tall { 3 } else { 6 }, if tall { 18 } else { 36 }) } else { [] }
     }

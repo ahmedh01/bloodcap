@@ -73,6 +73,10 @@ pub enum Msg {
     DragClip { id: u64, part: Part, stage: ui.DragKind, dx: f64, x: f64 }
     DragZoom { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
     DragLine { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
+    PickVoice { id: u64 }
+    DragVoice { id: u64, part: Part, stage: ui.DragKind, dx: f64 }
+    VoiceVolume { v: f64 }
+    VoiceDuck
     Scrub { stage: ui.DragKind, x: f64 }
     Closer { f: f64 }
     Look { edit: StyleEdit }
@@ -115,6 +119,9 @@ pub enum Msg {
     SeekTo { t: f64 }
     Import
     AutoZoom
+    /// Record a voice over the video from the playhead; while recording one, keep it.
+    Talk
+    TalkDrop
     Transcribe { again: bool }
     AskScreen
     /// Show the keys I press. macOS is asked the first time it is turned on.
@@ -148,6 +155,9 @@ pub enum Msg {
     /// Select these in Finder.
     Reveal { files: Vec<str> }
 }
+
+/// A voice being recorded over the video, from one timeline second until another at the latest.
+pub struct Voicing { pub file: str, pub from: f64, pub until: f64, pub begin_ns: u64, pub going: bool = false }
 
 /// A gesture in progress. Edits are always redone from `before`, so dragging back undoes itself.
 pub struct Drag { pub before: Project, pub pps: f64, pub scrub: bool = false }
@@ -332,6 +342,9 @@ pub struct App {
     pub zoom: u64 = 0
     /// The words on screen that are selected.
     pub line: u64 = 0
+    /// The selected voice, and the one being recorded.
+    pub voice: u64 = 0
+    pub voicing: Option<Voicing> = .None
     pub playhead: f64 = 0.0
     pub playing: bool = false
     pub has_frame: bool = false
@@ -399,7 +412,7 @@ pub fn App.restful(a: App) -> bool {
 }
 
 /// Doing something that takes a while and must be let finish.
-pub fn App.at_work(a: App) -> bool { a.rec is .Some(_) || a.picking || a.exporting is .Some(_) || a.hearing.len() > 0 }
+pub fn App.at_work(a: App) -> bool { a.rec is .Some(_) || a.voicing is .Some(_) || a.picking || a.exporting is .Some(_) || a.hearing.len() > 0 }
 
 pub fn App.new() -> App { App { p: Project { name: "" } } }
 
@@ -450,7 +463,7 @@ pub fn App.spares(a: App) -> Vec<Spare> {
     out
 }
 
-priv fn same_edit(a: Project, b: Project) -> bool { a.takes == b.takes && a.clips == b.clips && a.style == b.style && a.name == b.name }
+priv fn same_edit(a: Project, b: Project) -> bool { a.takes == b.takes && a.clips == b.clips && a.voices == b.voices && a.style == b.style && a.name == b.name }
 
 priv fn without(was: Vec<Project>, now: Project, id: str) -> Vec<Project> {
     let out: Vec<Project> = []
@@ -494,6 +507,7 @@ pub fn App.settle(mut a: App) {
     }
     if a.p.find_zoom(a.zoom) is .None { a.zoom = 0 }
     if a.p.find_line(a.line) is .None { a.line = 0 }
+    if a.p.find_voice(a.voice) is .None { a.voice = 0 }
     a.playhead = std.num.clamp<f64>(a.playhead, 0.0, a.p.duration())
     a.word_a = .None
 }
@@ -704,6 +718,7 @@ priv fn App.select(mut a: App, clip: u64, zoom: u64, line: u64) {
     a.more = []
     a.zoom = zoom
     a.line = line
+    a.voice = 0
     a.panel = .Clip
 }
 
@@ -727,6 +742,15 @@ priv fn App.grab(mut a: App, stage: ui.DragKind, scrub: bool) -> Project {
 /// A refused edit leaves the project alone and says why.
 pub fn App.on(mut a: App, move m: Msg) {
     if m is .Tick { return }
+    if a.voicing is .Some(_) {
+        // Nothing may change while somebody talks to it.
+        match m {
+            .Talk | .Play => a.todo.push(.Talk)
+            .TalkDrop | .Unpick => a.todo.push(.TalkDrop)
+            _ => ()
+        }
+        return
+    }
     if a.framer is .Some(_) && !beside_box(m) {
         if m is .Delete { return } // it is about the box now, not the clip
         a.close_box()
@@ -755,6 +779,23 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .Pick { clip } => a.select(clip, 0, 0)
         .PickZoom { id } => a.select(0, id, 0)
         .PickLine { id } => a.select(0, 0, id)
+        .PickVoice { id } => { a.select(0, 0, 0); a.voice = id }
+        .DragVoice { id, part, stage, dx } => {
+            let q = a.grab(stage, false)
+            a.select(0, 0, 0)
+            a.voice = id
+            if !(stage is .Cancel) { drag_voice(mut q, id, part, dx / a.pps()) }
+            a.p = move q
+            if stage is .End || stage is .Cancel { a.finish_drag() }
+        }
+        .VoiceVolume { v } => {
+            let id = a.voice
+            a.edit("voice volume $id") { mut p => { if p.find_voice(id) is .Some(i) { p.voices[i].volume = std.num.clamp<f64>(v, 0.0, 2.0) } } }?
+        }
+        .VoiceDuck => {
+            let id = a.voice
+            a.edit("") { mut p => { if p.find_voice(id) is .Some(i) { p.voices[i].duck = !p.voices[i].duck } } }?
+        }
         .PickMore { clip, range } => {
             let .Some(to) = a.p.clip_index(clip) else { return }
             let .Some(from) = a.p.clip_index(a.clip) else { a.select(clip, 0, 0); return }
@@ -829,21 +870,22 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
                 }
             }
         }
-        .Unpick => { a.clip = 0; a.zoom = 0; a.line = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
+        .Unpick => { a.clip = 0; a.zoom = 0; a.line = 0; a.voice = 0; a.word_a = .None; if a.rec is .None { a.sheet = .Closed } }
         .Split => {
             let t = a.playhead
             a.edit("") { mut p => { let _ = p.split(t)? } }?
         }
         .Delete => {
             if a.word_a is .Some(_) { return a.apply(.CutWords)? }
-            let (zoom, line, clips) = (a.zoom, a.line, a.chosen())
+            let (zoom, line, voice, clips) = (a.zoom, a.line, a.voice, a.chosen())
             if zoom != 0 { a.edit("") { mut p => { p.remove_zoom(zoom)? } }? }
             else if line != 0 { a.edit("") { mut p => { p.remove_line(line)? } }? }
+            else if voice != 0 { a.edit("") { mut p => { p.remove_voice(voice)? } }? }
             else if clips.len() > 0 {
                 a.edit("") { mut p => { for id in clips { p.remove(id)? } } }?
                 if clips.len() > 1 { a.tell("Deleted ${clips.len()} clips. Undo brings them back.") }
             }
-            else { a.tell("Select a clip, a zoom or words first.") }
+            else { a.tell("Select a clip, a zoom, words or a voice first.") }
         }
         .Duplicate => {
             let ids = a.need_chosen()?

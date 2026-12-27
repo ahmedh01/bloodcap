@@ -80,5 +80,5 @@ pub fn App.menu(a: App) -> MenuLook {
     }
     if items.len() > 0 { items.push(MenuItem {}) }
     items.push(MenuItem { id: MENU_QUIT, title: "Quit $PRODUCT" })
-    MenuLook { icon, busy: a.rec is .Some(_) || a.exporting is .Some(_) || a.unsaved, items: move items }
+    MenuLook { icon, busy: a.rec is .Some(_) || a.voicing is .Some(_) || a.exporting is .Some(_) || a.unsaved, items: move items }
 }

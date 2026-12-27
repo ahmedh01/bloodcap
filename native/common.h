@@ -14,6 +14,8 @@ void BSReplayForget(void);
 void BSReplaySound(CMSampleBufferRef sb, double at);
 BOOL BSReplayPicture(CVPixelBufferRef px, double at);
 void BSMicHeard(float peak); // any thread
+CMTimebaseRef BSPreviewClock(void); // of what the preview plays, or NULL. Main thread
+void BSPreviewMute(BOOL on);
 // Pressed keys to show. BSKeyName gives nil for everything that must not be kept, such as typing
 NSData *BSKeyLayout(void); // main thread
 NSString *BSKeyName(uint16_t code, CGEventFlags flags, NSData *layout); // any thread

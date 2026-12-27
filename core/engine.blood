@@ -36,6 +36,11 @@ pub extern service Engine {
     fn preview_time() -> f64 = "bs_preview_time"
     fn preview_playing() -> u32 = "bs_preview_playing"
     fn preview_frame() -> u64 = "bs_preview_frame"
+    fn voice_open(path: [u8], mic: [u8], fake: u32) -> i32 = "bs_voice_open"
+    fn voice_go() = "bs_voice_go"
+    fn voice_stop(mut out: [u8]) -> u64 = "bs_voice_stop"
+    fn voice_drop() = "bs_voice_drop"
+    fn sound_seconds(path: [u8]) -> f64 = "bs_sound_seconds"
     fn export_add(json: [u8], frames: [f32], out: [u8], first: u32) -> i32 = "bs_export_add"
     fn export_go() -> i32 = "bs_export_go"
     fn export_done() -> u64 = "bs_export_done"
@@ -156,6 +161,41 @@ pub fn rec_status() -> RecStatus needs { Engine } {
     let b = std.bytes.Bytes.zeroed(4096)
     let n = Engine.rec_status(mut b.slice_mut(0, 4096))
     std.json.decode<RecStatus>(to_text(mut b, n)) ?? RecStatus { state: "failed", seconds: 0.0, error: "The recorder did not answer.", width: 0, height: 0, camera: false }
+}
+
+/// A recorded voice: how long its file is, and the timeline second it starts at.
+@derive(std.Json)
+pub struct Voiced { pub seconds: f64, pub at: f64 }
+
+pub fn voice_stop() -> Option<Voiced> needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.voice_stop(mut b.slice_mut(0, 4096))
+    let got: Option<Voiced> = try std.json.decode<Voiced>(to_text(mut b, n))
+    got
+}
+
+/// Copies a sound file into the project as a voice that starts at timeline second `at`.
+pub fn import_voice(dir: str, path: str, at: f64) -> u64 needs { Engine, std.sys.Fs, std.sys.Process } fails { EditError } {
+    let seconds = Engine.sound_seconds(path)
+    if seconds <= 0.0 { fail EditError { message: "That is not a sound file: $path" } }
+    let file = new_voice_file(dir, ending_of(path, "m4a"))?
+    copy_file(path, voice_path(dir, file))?
+    update(dir) { mut p => p.add_voice(file, seconds, at, at)? }?
+}
+
+/// What comes after the last dot of a file's name.
+priv fn ending_of(path: str, other: str) -> str {
+    let dot = path.len()
+    while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
+    if dot > 0 && path.byte(dot - 1) == '.' { path[dot..].clone() } else { other.clone() }
+}
+
+/// The copy shares its space on the disk with the original where it can.
+priv fn copy_file(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { EditError } {
+    let _: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", "-c", from.clone(), to.clone()]))
+    if std.sys.Fs.exists(to) ?? false { return }
+    let _: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", from.clone(), to.clone()]))
+    if !(std.sys.Fs.exists(to) ?? false) { fail EditError { message: "Could not copy $from into the project." } }
 }
 
 pub fn mics() -> Mics needs { Engine } {
@@ -304,15 +344,8 @@ pub fn import_take(dir: str, p: Project, path: str) -> Take needs { Engine, std.
     let id = new_take_id(dir, p)
     let folder = "$dir/takes/$id"
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail EditError { message: "Could not make the take folder: ${e.kind}" } }
-    let dot = path.len()
-    while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
-    let ext = if dot > 0 && path.byte(dot - 1) == '.' { path[dot..].clone() } else { "mov" }
-    let file = "import.$ext"
-    let copied: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", "-c", path.clone(), "$folder/$file"]))
-    if copied.is_none() {
-        let plain: Option<std.sys.Output> = try std.sys.Process.run(std.sys.argv_command(["/bin/cp", path.clone(), "$folder/$file"]))
-        if plain.is_none() { fail EditError { message: "Could not copy the movie into the project." } }
-    }
+    let file = "import.${ending_of(path, "mov")}"
+    copy_file(path, "$folder/$file")?
     let slash = path.len()
     while slash > 0 && path.byte(slash - 1) != '/' { slash -= 1 }
     Take { id, name: path[slash..].clone(), video: file, duration: m.duration, width: m.width, height: m.height, audio_tracks: m.audio_tracks }
@@ -343,7 +376,17 @@ pub fn bring_project(dir: str, other: str, takes: Option<Vec<str>>, at: Option<f
         mark_filed(dir, now)
         moved.push(Moved { was: id.clone(), now })
     }
-    update(dir) { mut q => q.bring(from, moved, at)? }?
+    let voices: Vec<Voice> = []
+    for v in from.voices { for m in moved { if v.take == m.was {
+        let file = new_voice_file(dir, ending_of(v.file, "m4a"))?
+        copy_file(voice_path(other, v.file), voice_path(dir, file))?
+        voices.push(Voice { file, take: m.now.clone(), ..v.clone() })
+    } } }
+    update(dir) { mut q =>
+        let n = q.bring(from, moved, at)?
+        for v in voices { q.next_id += 1; q.voices.push(Voice { id: q.next_id - 1, ..v.clone() }) }
+        n
+    }?
 }
 
 /// The seconds at which a movie's picture changed, for the first hour at 60 a second.

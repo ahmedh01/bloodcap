@@ -85,6 +85,20 @@ tool("add_from_project", bad=True, project=both, from_project="Nothing")
 tool("add_from_project", bad=True, project=both, from_project=pid, takes=["take-9"])
 assert len(os.listdir(os.path.join(sys.argv[2], both, "takes"))) == 3
 assert open(other).read() == was
+# A narration from a file.
+sound = os.path.join(sys.argv[2], "say.wav")
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:duration=2", sound], check=True)
+tool("add_voice", project=pid, path=sound, at=1.5, volume=0.5)
+v = timeline()["voices"]
+assert len(v) == 1 and abs(v[0]["from"] - 1.5) < 0.01 and abs(v[0]["to"] - 3.5) < 0.05 and v[0]["volume"] == 0.5 and v[0]["turns_video_down"], v
+on = next(c["take"] for c in timeline()["clips"] if c["from"] <= 1.5 < c["to"])
+tool("add_from_project", project=both, from_project=pid, takes=[on])
+assert len(json.loads(tool("get_timeline", project=both)["text"])["voices"]) == 1
+assert len(os.listdir(os.path.join(sys.argv[2], both, "voices"))) == 1
+tool("delete_voice", project=pid, voice=v[0]["voice"])
+assert timeline()["voices"] == []
+tool("delete_voice", bad=True, project=pid, voice=v[0]["voice"])
+tool("add_voice", bad=True, project=pid, path="/etc/hosts", at=0)
 # Words on screen.
 words = lambda: timeline()["words_on_screen"]
 tool("add_text", project=pid, **{"from": 0, "to": 1.2, "text": "Made by *an agent*", "place": "title"})

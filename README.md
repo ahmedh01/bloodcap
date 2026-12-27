@@ -71,6 +71,7 @@ in recordings an agent starts.
 | Zoom into an area | Click a zoom and choose "An area", then drag the box. It works inside a crop too. "Follow mouse" goes back |
 | Show only your camera | Split where it should start and end, click that clip and choose Full screen under Camera. Hidden leaves the camera out of that clip |
 | Put words on the screen | Text, or T. Type them in the Clip tab and choose bottom, top or a full title. Put \*stars\* around words to colour them. Drag the words on the timeline to move them, or an edge to change how long they show |
+| Talk over the video | Voice, or V. After the countdown the video plays silently from the playhead while you talk. Space or Done keeps it, Escape cancels. The video's own sound goes down while your voice plays; the Clip tab has a switch for that. Drag the voice to move it, or an edge to trim it. It stays with its moment when you cut or move clips |
 | Play | Space |
 | Change the settings | The gear, or Cmd-comma: the countdown, automatic zooms, the tape sound, what agents may do, how new projects look and the size of exported movies |
 | Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |
@@ -96,7 +97,9 @@ a mouse it moves itself, so yours stays free and out of the picture, then cuts t
 words on the screen.
 
 It can also make one video from several projects: "put the login demo at the start of the tour". The clips come with
-their zooms and words, and the other project stays as it is.
+their zooms, words and voices, and the other project stays as it is.
+
+It can put a narration from a sound file over the video too, at the second you want.
 
 ## Code
 

@@ -106,6 +106,7 @@ priv fn editor_keys(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 's' }, ui.Mods {}, .Split)
     v.key(.Char { ch: 'z' }, ui.Mods {}, .AddZoom)
     v.key(.Char { ch: 't' }, ui.Mods {}, .AddLine)
+    v.key(.Char { ch: 'v' }, ui.Mods {}, .Talk)
     v.key(.Char { ch: 'z' }, cmd, .Undo)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
     v.key(.Char { ch: 'd' }, cmd, .Duplicate)
@@ -372,8 +373,15 @@ priv fn side_clip(a: App, mut v: ui.View<Msg>) {
         choice(mut v, "place", ["Bottom", "Top", "Title"], if l.place == "top" { 1 } else if l.place == "title" { 2 } else { 0 }) { i => Msg.LinePlace { place: if i == 1 { "top" } else if i == 2 { "title" } else { "bottom" } } }
         say(mut v, "tip", if l.place == "title" { "*stars* add colour, | starts a small line." } else { "Put *stars* around words to colour them." }, 12.0, ui.FACE_REGULAR, MUTED)
         press(mut v, "delete", "trash", "Delete words", true, .Fill, 32.0, .Quiet, .Delete)
+    } else if a.p.find_voice(a.voice) is .Some(i) {
+        let x = a.p.voices[i]
+        heading(mut v, "h", "Your voice")
+        say(mut v, "len", "Lasts ${clock(x.end - x.start)}", 12.5, ui.FACE_REGULAR, BONE)
+        dial(mut v, "volume", "Volume", percent(x.volume), x.volume, 0.0, 2.0) { y => Msg.VoiceVolume { v: y } }
+        flip(mut v, "duck", "Turn the video down meanwhile", x.duck, .VoiceDuck)
+        press(mut v, "delete", "trash", "Delete voice", true, .Fill, 32.0, .Quiet, .Delete)
     } else {
-        say(mut v, "none", "Click a clip, a zoom or words below.", 12.5, ui.FACE_REGULAR, MUTED)
+        say(mut v, "none", "Click a clip, a zoom, words or a voice below.", 12.5, ui.FACE_REGULAR, MUTED)
     }
     let spares = a.spares()
     if spares.len() == 0 { return }
@@ -446,19 +454,21 @@ priv fn draw_timeline(a: App, mut v: ui.View<Msg>) {
     v.col("timeline", ui.Box { h: .Fixed { pt: TIME_H }, style: st }) { mut v =>
         let line = v.style(ui.Style { bg: .Some(ink(LINE)) })
         v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
-        v.row("transport", ui.Box { h: .Fixed { pt: 46.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        if a.voicing is .Some(x) { draw_talking(a, x, mut v) }
+        else { v.row("transport", ui.Box { h: .Fixed { pt: 46.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
             icon(mut v, "play", if a.playing { "pause.fill" } else { "play.fill" }, if a.playing { "Pause" } else { "Play" }, a.playing, .Play)
             v.row("time", ui.Box { w: .Fixed { pt: 128.0 }, h: .Hug }) { mut v => say(mut v, "t", "${clock(a.playhead)} / ${clock(a.p.duration())}", 12.5, ui.FACE_MONO, MUTED) }
             press(mut v, "split", "scissors", "Split", true, .Fixed { pt: 76.0 }, 30.0, .Bare, .Split)
             press(mut v, "zoom", "plus.magnifyingglass", "Zoom", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .AddZoom)
             press(mut v, "line", "textformat", "Text", true, .Fixed { pt: 74.0 }, 30.0, .Bare, .AddLine)
-            press(mut v, "delete", "trash", "Delete", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .Delete)
+            press(mut v, "voice", "mic", "Voice", true, .Fixed { pt: 80.0 }, 30.0, .Bare, .Talk)
+            icon(mut v, "delete", "trash", "Delete", false, .Delete)
             v.space()
             icon(mut v, "out", "minus", "Show more of the timeline", false, .Closer { f: 0.6667 })
             icon(mut v, "in", "plus", "Show less of the timeline", false, .Closer { f: 1.5 })
             press(mut v, "import", "square.and.arrow.down", "Import", true, .Fixed { pt: 88.0 }, 30.0, .Bare, .Import)
             press(mut v, "record", "record.circle", "Record a clip", true, .Fixed { pt: 132.0 }, 32.0, .Primary, .Sheet { sheet: .Record })
-        }
+        } }
         let lanes = v.style(ui.Style { clip_children: true })
         v.stack("lanes", ui.Box { w: .Fill, h: .Fill, style: lanes }) { mut v =>
             v.col("tracks", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets { left: LANE_X.to_f32(), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -466,6 +476,7 @@ priv fn draw_timeline(a: App, mut v: ui.View<Msg>) {
                 draw_clips(a, mut v)
                 draw_zooms(a, mut v)
                 draw_lines(a, mut v)
+                draw_voices(a, mut v)
             }
             let x = LANE_X + (a.playhead - a.left) * a.pps()
             if x >= 0.0 && x <= a.width {
@@ -479,6 +490,61 @@ priv fn draw_timeline(a: App, mut v: ui.View<Msg>) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Takes the place of the buttons while a voice is recorded.
+priv fn draw_talking(a: App, x: Voicing, mut v: ui.View<Msg>) {
+    v.row("talking", ui.Box { h: .Fixed { pt: 46.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        v.system_symbol("mic", "mic.fill", 20.0, 15.0, 2u8, .Color { color: ink(BRIGHT) })
+        let left = if x.begin_ns > a.now_ns { (x.begin_ns - a.now_ns) / 1_000_000_000 + 1 } else { 0 }
+        v.row("what", ui.Box { w: .Fixed { pt: 190.0 }, h: .Hug }) { mut v => say(mut v, "t", if !x.going { "Start talking in $left" } else { "Recording your voice ${clock(a.playhead - x.from)}" }, 13.0, ui.FACE_SEMIBOLD, BONE) }
+        meter(mut v, "level", a.level, 110.0)
+        say(mut v, "note", "The video is silent until you are done.", 12.0, ui.FACE_REGULAR, MUTED)
+        v.space()
+        press(mut v, "drop", "", "Cancel", true, .Fixed { pt: 84.0 }, 32.0, .Quiet, .TalkDrop)
+        press(mut v, "keep", "checkmark", "Done", true, .Fixed { pt: 96.0 }, 32.0, .Primary, .Talk)
+    }
+}
+
+/// Voices recorded over the video.
+priv fn draw_voices(a: App, mut v: ui.View<Msg>) {
+    let pps = a.pps()
+    let right = a.left + (a.width - LANE_X) / pps
+    v.row("voices", ui.Box { h: .Fixed { pt: 26.0 } }) { mut v =>
+        let pen = a.left
+        for s in a.p.spoken() {
+            // Two can only overlap after an edit moved them; the later one then starts where the first ends.
+            let from = std.num.max<f64>(s.t0, pen)
+            let to = std.num.min<f64>(s.t1, right)
+            if to <= from { continue }
+            let id = s.id
+            let w = ((to - from) * pps).to_f32()
+            v.row_at("voice", id, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                v.spacer("lead", .Fixed { pt: ((from - pen) * pps).to_f32() }, .Fill)
+                let st = v.style(ui.Style { bg: .Some(ink(if a.voice == id { ARTERY } else { 0x4a2a3au32 })), radius: 7.0, clip_children: true })
+                v.stack("bar", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v =>
+                    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(veil(BONE, 0.10)), font: ui.Font.sized(0.0, 0u8) })
+                    let edge = v.style(ui.Style { bg: .Some(veil(BONE, 0.12)), hover_bg: .Some(veil(BONE, 0.55)), font: ui.Font.sized(0.0, 0u8) })
+                    v.row("grips", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.button_box("l", "Voice start", .Fixed { pt: 6.0 }, .Fill, edge, .PickVoice { id })
+                        v.on_drag { ev => Option<Msg>.Some(.DragVoice { id, part: .Left, stage: ev.kind, dx: ev.dx.to_f64() }) }
+                        v.button_box("body", "Voice", .Fill, .Fill, clear, .PickVoice { id })
+                        v.on_drag { ev => Option<Msg>.Some(.DragVoice { id, part: .Body, stage: ev.kind, dx: ev.dx.to_f64() }) }
+                        v.button_box("r", "Voice end", .Fixed { pt: 6.0 }, .Fill, edge, .PickVoice { id })
+                        v.on_drag { ev => Option<Msg>.Some(.DragVoice { id, part: .Right, stage: ev.kind, dx: ev.dx.to_f64() }) }
+                    }
+                    if w > 112.0 {
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                            v.decorative()
+                            v.system_symbol("s", "mic.fill", 13.0, 10.0, 1u8, .Color { color: ink(BONE) })
+                            say(mut v, "x", "Your voice", 11.0, ui.FACE_MEDIUM, BONE)
+                        }
+                    }
+                }
+            }
+            pen = to
         }
     }
 }

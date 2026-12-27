@@ -22,7 +22,7 @@ static CIColor *Hex(NSString *h, CGFloat a) {
 @interface BSPlan : NSObject {
 @public
   NSDictionary *json;
-  NSArray *clips, *captions, *lines, *keys;
+  NSArray *clips, *voices, *captions, *lines, *keys;
   NSData *table;
   size_t frames;
   CGSize size;
@@ -387,13 +387,14 @@ static CIContext *Gpu(void) {
 
 // ---- building ----
 
+static const double DUCK = 0.2, DUCK_DOWN = 0.25, DUCK_UP = 0.5; // how low it goes, and the seconds it takes
 static CMTime T(double s) { return CMTimeMakeWithSeconds(s, 60000); }
 
 static BSPlan *MakePlan(const uint8_t *json, size_t n, const float *fr, size_t count, uint32_t maxSide) {
   NSDictionary *j = BSJson(json, n);
   if (![j isKindOfClass:NSDictionary.class]) return nil;
   BSPlan *p = [BSPlan new];
-  p->json = j; p->clips = j[@"clips"] ?: @[]; p->captions = j[@"captions"] ?: @[]; p->lines = j[@"lines"] ?: @[]; p->keys = j[@"keys"] ?: @[];
+  p->json = j; p->clips = j[@"clips"] ?: @[]; p->voices = j[@"voices"] ?: @[]; p->captions = j[@"captions"] ?: @[]; p->lines = j[@"lines"] ?: @[]; p->keys = j[@"keys"] ?: @[];
   p->table = [NSData dataWithBytes:fr length:count * sizeof(float)];
   p->frames = count / BS_STRIDE;
   CGFloat w = [j[@"w"] doubleValue], h = [j[@"h"] doubleValue];
@@ -407,6 +408,17 @@ static BSPlan *MakePlan(const uint8_t *json, size_t n, const float *fr, size_t c
 }
 
 // Lays every clip end to end. Audio track i of each take lands on composition audio track i.
+// How loud the video's own sound is at `t`, from 0 to 1: lower while a voice that asks for it speaks.
+static double Ducked(NSArray *voices, double t) {
+  double low = 1;
+  for (NSDictionary *v in voices) {
+    if (![v[@"duck"] boolValue]) continue;
+    double a = [v[@"at"] doubleValue], b = a + [v[@"len"] doubleValue], away = t < a ? (a - t) / DUCK_DOWN : t > b ? (t - b) / DUCK_UP : 0;
+    low = MIN(low, DUCK + (1 - DUCK) * MIN(1, away));
+  }
+  return low;
+}
+
 static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, NSString **err) {
   AVMutableComposition *c = [AVMutableComposition composition];
   AVMutableCompositionTrack *scr = [c addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:1], *cam = nil;
@@ -419,6 +431,13 @@ static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, N
     return a;
   };
   CMTime at = kCMTimeZero;
+  // Every second at which the way down or up for a voice begins or ends.
+  NSMutableArray<NSNumber *> *bends = [NSMutableArray new];
+  for (NSDictionary *v in p->voices) if ([v[@"duck"] boolValue]) {
+    double a = [v[@"at"] doubleValue], b = a + [v[@"len"] doubleValue];
+    [bends addObjectsFromArray:@[@(a - DUCK_DOWN), @(a), @(b), @(b + DUCK_UP)]];
+  }
+  [bends sortUsingSelector:@selector(compare:)];
   for (NSDictionary *cl in p->clips) {
     double in = [cl[@"start"] doubleValue], len = [cl[@"len"] doubleValue], speed = MAX(0.1, [cl[@"speed"] doubleValue]), vol = [cl[@"volume"] doubleValue];
     CMTimeRange src = CMTimeRangeMake(T(in), T(len));
@@ -451,7 +470,15 @@ static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, N
         [params addObject:[AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:aud[i]]];
       }
       put(aud[i], at2);
-      [params[i] setVolume:(float)vol atTime:at];
+      double from = CMTimeGetSeconds(at), end = from + len / speed;
+      [params[i] setVolume:(float)(vol * Ducked(p->voices, from)) atTime:at];
+      for (NSNumber *b in [bends arrayByAddingObject:@(end)]) {
+        double to = MIN(b.doubleValue, end);
+        if (to - from < 0.001) continue;
+        double v0 = vol * Ducked(p->voices, from), v1 = vol * Ducked(p->voices, to);
+        if (v0 != v1) [params[i] setVolumeRampFromStartVolume:(float)v0 toEndVolume:(float)v1 timeRange:CMTimeRangeFromTimeToTime(T(from), T(to))];
+        from = to;
+      }
       i++;
     }
 #pragma clang diagnostic pop
@@ -461,6 +488,25 @@ static AVMutableComposition *BuildMedia(BSPlan *p, AVMutableAudioMix **mixOut, N
       if (t == scr && CMTimeCompare(have, at) < 0) [t insertEmptyTimeRange:CMTimeRangeFromTimeToTime(have, at)];
       if (CMTimeCompare(have, at) > 0) [t removeTimeRange:CMTimeRangeFromTimeToTime(at, have)];
     }
+  }
+  // Voices that overlap need a track each.
+  NSMutableArray<AVMutableCompositionTrack *> *said = [NSMutableArray new];
+  for (NSDictionary *v in p->voices) {
+    AVAssetTrack *from = [open(v[@"file"]) tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    CMTime t0 = T([v[@"at"] doubleValue]);
+    CMTimeRange r = CMTimeRangeGetIntersection(CMTimeRangeMake(T([v[@"start"] doubleValue]), T([v[@"len"] doubleValue])), from ? from.timeRange : kCMTimeRangeZero);
+    if (CMTimeCompare(CMTimeAdd(t0, r.duration), at) > 0) r.duration = CMTimeSubtract(at, t0);
+    if (CMTIMERANGE_IS_INVALID(r) || CMTimeCompare(r.duration, kCMTimeZero) <= 0) continue;
+    NSUInteger i = 0;
+    while (i < said.count && CMTimeCompare(CMTimeRangeGetEnd(said[i].timeRange), t0) > 0) i++;
+    if (i == said.count) {
+      [said addObject:[c addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:(CMPersistentTrackID)(100 + i)]];
+      [params addObject:[AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:said[i]]];
+    }
+    CMTime have = said[i].segments.count ? CMTimeRangeGetEnd(said[i].timeRange) : kCMTimeZero;
+    if (CMTimeCompare(have, t0) < 0) [said[i] insertEmptyTimeRange:CMTimeRangeFromTimeToTime(have, t0)];
+    [said[i] insertTimeRange:r ofTrack:from atTime:t0 error:nil];
+    [params[params.count - said.count + i] setVolume:[v[@"volume"] floatValue] atTime:t0];
   }
   p->screenTrack = 1; p->camTrack = cam ? 2 : 0;
   AVMutableAudioMix *mix = [AVMutableAudioMix audioMix]; mix.inputParameters = params; *mixOut = mix;
@@ -497,7 +543,7 @@ int32_t bs_preview_load(const uint8_t *json, size_t n, const float *fr, size_t c
     if (!p) return -1;
     if (!g_player) { g_player = [AVPlayer new]; g_player.actionAtItemEnd = AVPlayerActionAtItemEndPause; }
     if (!p->clips.count) { [g_player replaceCurrentItemWithPlayerItem:nil]; g_media = nil; g_mediaKey = nil; return 0; }
-    NSString *key = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:p->clips options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding];
+    NSString *key = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@[p->clips, p->voices] options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding];
     if (g_media && [key isEqualToString:g_mediaKey] && g_player.currentItem) { // only the look changed: keep playing
       p->screenTrack = 1; p->camTrack = g_cam;
       g_player.currentItem.videoComposition = BuildVideo(p, g_media, 60);
@@ -542,6 +588,8 @@ void bs_preview_seek(double t) {
   if (isfinite(len) && len > 0) f = MIN(f, MAX(0, floor(len * 60) - 1));
   g_want = f / 60; SeekNext();
 }
+CMTimebaseRef BSPreviewClock(void) { return g_player.currentItem.timebase; }
+void BSPreviewMute(BOOL on) { g_player.muted = on; }
 double bs_preview_time(void) {
   if (g_want >= 0) return g_want;
   double t = g_player.currentItem ? CMTimeGetSeconds(g_player.currentTime) : 0;

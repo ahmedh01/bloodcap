@@ -105,6 +105,7 @@ pub struct Project {
     pub next_id: u64 = 1
     pub takes: Vec<Take> = []
     pub clips: Vec<Clip> = []
+    pub voices: Vec<Voice> = []
     pub style: Style = Style {}
 }
 
@@ -221,6 +222,9 @@ pub fn Project.forget_take(mut p: Project, id: str) {
     let clips: Vec<Clip> = []
     for t in p.takes { if t.id != id { takes.push(t.clone()) } }
     for c in p.clips { if c.take != id { clips.push(c.clone()) } }
+    let voices: Vec<Voice> = []
+    for v in p.voices { if v.take != id { voices.push(v.clone()) } }
+    p.voices = move voices
     p.takes = move takes
     p.clips = move clips
 }

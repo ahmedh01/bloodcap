@@ -29,6 +29,8 @@ for t in 0.3 2.2 4.6 7.4; do ./build/bloodcap still Pause-Test $t "$T/still-$t.p
 python3 scripts/mcp_check.py build/bloodcap "$T/for-agent" & pids="$pids $!"
 python3 scripts/update_check.py build/bloodcap "$T/update" "$BLOODCAP_HOME" & pids="$pids $!"
 ./build/bloodcap silence-check "$T/silence" & pids="$pids $!"
+mkdir -p "$T/voice"; cp -R "$BLOODCAP_HOME/Pause-Test" "$T/voice/"
+( export BLOODCAP_HOME="$T/voice"; ./build/bloodcap voice-check Pause-Test && ./build/bloodcap export Pause-Test "$T/voice.mp4" 720 && python3 scripts/voice_check.py "$T/voice.mp4" ) & pids="$pids $!"
 mkdir -p "$T/redo-trash"
 BLOODCAP_HOME="$T/redo" BLOODCAP_TRASH="$T/redo-trash" ./build/bloodcap redo-check Redo & pids="$pids $!"
 for p in $pids; do wait "$p" || { echo "FAIL one of the checks above"; exit 1; }; done

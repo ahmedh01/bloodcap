@@ -54,6 +54,13 @@ double   bs_preview_time(void);
 uint32_t bs_preview_playing(void);
 uint64_t bs_preview_frame(void); // CVPixelBufferRef when a new frame is ready, else 0
 
+// Recording a voice over the preview
+int32_t  bs_voice_open(const uint8_t *path, size_t n, const uint8_t *mic, size_t mic_n, uint32_t fake); // wakes the microphone and mutes the preview; -1 without one. fake beeps instead, for tests
+void     bs_voice_go(void);   // starts keeping it; call as the preview starts to play
+size_t   bs_voice_stop(uint8_t *out, size_t cap); // JSON {seconds, at}: how long the file is, and the preview's second it starts at. 0 when there is nothing
+void     bs_voice_drop(void); // stops without keeping it
+double   bs_sound_seconds(const uint8_t *path, size_t n); // 0 when it is not a sound file
+
 // Render to files
 // Queue one movie (first = 1 empties the queue), then start them all. -3 while some are running.
 int32_t  bs_export_add(const uint8_t *json, size_t n, const float *frames, size_t count, const uint8_t *out, size_t out_n, uint32_t first);
