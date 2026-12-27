@@ -46,7 +46,7 @@ priv fn draw_home(a: App, mut v: ui.View<Msg>) {
             v.system_symbol("drop", "drop.fill", 44.0, 36.0, 2u8, .Color { color: ink(ARTERY) })
             v.col("names", ui.Box { gap: 2.0, w: .Hug }) { mut v =>
                 say(mut v, "name", PRODUCT, 26.0, ui.FACE_BOLD, BONE)
-                say(mut v, "line", "Capture now. Add more later.", 13.5, ui.FACE_REGULAR, MUTED)
+                say(mut v, "line", "Record it. Fix it. Post it.", 13.5, ui.FACE_REGULAR, MUTED)
             }
             v.space()
             icon(mut v, "settings", "gearshape", "Settings", false, .Sheet { sheet: .Settings })

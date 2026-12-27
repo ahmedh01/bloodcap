@@ -1,6 +1,6 @@
 # BloodCap
 
-Capture now. Add more later.
+Record it. Fix it. Post it.
 
 A screen recorder and editor for macOS, written in [Blood](https://blood-lang.org). Pause and resume a
 recording, and add another clip to the timeline whenever you like: at the end or right at the playhead.
