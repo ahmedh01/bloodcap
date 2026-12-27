@@ -14,7 +14,7 @@ Package {
             c_sources: ["native/area.m", "native/keys.m", "native/menu.m", "native/mic.m", "native/press.m", "native/recorder.m", "native/render.m", "native/replay.m", "native/update.m", "native/voice.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc", "-Wno-deprecated-declarations"]
-            frameworks: ["AppKit", "AVFoundation", "Carbon", "CoreAudio", "CoreGraphics", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "Foundation", "Metal", "QuartzCore", "ScreenCaptureKit", "Speech", "UniformTypeIdentifiers"]
+            frameworks: ["AppKit", "AVFoundation", "Carbon", "CoreAudio", "CoreGraphics", "CoreImage", "CoreMedia", "CoreText", "CoreVideo", "Foundation", "Metal", "QuartzCore", "ScreenCaptureKit", "Security", "Speech", "UniformTypeIdentifiers"]
         }
     }
 }

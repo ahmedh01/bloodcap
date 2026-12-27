@@ -26,6 +26,8 @@ pub struct Settings {
     pub look: Option<Style> = .None
     /// The short side of exported movies.
     pub short: u64 = 1080
+    /// Look for a new version by itself, and install it.
+    pub update: bool = true
 }
 
 pub fn countdowns() -> Vec<u64> { [0, 3, 5, 10] }

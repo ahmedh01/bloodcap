@@ -1,5 +1,6 @@
 #!/bin/bash
-# Makes build/release/BloodCap-VERSION.dmg, which opens on any Mac without a warning. It publishes nothing.
+# Makes build/release/BloodCap-VERSION.dmg, which opens on any Mac without a warning, and a .zip for BloodCap's own
+# updates. It publishes nothing.
 #   scripts/release.sh          needs a "Developer ID Application" certificate, and once:
 #                               xcrun notarytool store-credentials bloodcap
 #   scripts/release.sh --try    makes the same file without Apple's approval, to see that it works here
@@ -46,6 +47,8 @@ if [ -z "$TRY" ]; then
   rm "$OUT/app.zip"
 fi
 
+# What an open BloodCap fetches to update itself.
+ditto -c -k --keepParent "$OUT/disk/BloodCap.app" "$OUT/BloodCap-$VERSION.zip"
 ln -s /Applications "$OUT/disk/Applications"
 hdiutil create -quiet -volname BloodCap -srcfolder "$OUT/disk" -fs APFS -format ULFO "$DMG"
 [ -z "$SIGN_ID" ] || codesign --sign "$SIGN_ID" $([ -n "$TRY" ] || echo --timestamp) "$DMG"
@@ -56,4 +59,4 @@ if [ -z "$TRY" ]; then
   spctl --assess --type execute "$OUT/disk/BloodCap.app"
 fi
 rm -rf "$OUT/disk"
-echo "ok: $DMG"
+echo "ok: $DMG, and the .zip next to it for updates"

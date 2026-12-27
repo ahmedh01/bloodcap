@@ -112,3 +112,7 @@ int32_t  bs_reopen(uint32_t front); // opens the app again as soon as this one h
 double   bs_untouched(void); // seconds since the user last used the mouse or keyboard in this app
 size_t   bs_window_place(uint8_t *out, size_t cap); // JSON {x, y, w, h, front} of the main window; no width without one
 void     bs_window_put(double x, double y, double w, double h);
+uint32_t bs_update_can(void); // 0 when this app can update itself, 1 when nobody signed it, 2 when it is in a place it cannot write to
+void     bs_update_start(const uint8_t *feed, size_t n); // looks for a newer version and downloads it. feed is what GitHub says about the latest release
+size_t   bs_update_state(uint8_t *out, size_t cap); // JSON {state, version, error}; state is empty, checking, none, downloading, ready or failed
+int32_t  bs_update_put(void); // when ready: puts it where this one is; bs_newer then says so

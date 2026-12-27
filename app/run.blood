@@ -19,6 +19,9 @@ priv struct Desk {
     /// The microphone being listened to for its level.
     ear: str = ""
     hearing: Vec<str> = []
+    /// Looking for a new version, and when to look next.
+    looking: bool = false
+    next_look: u64 = 0
 }
 
 priv fn mono_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
@@ -603,6 +606,7 @@ priv fn App.menu_pick(mut a: App, mut d: Desk, id: u64) needs { Engine, std.sys.
         MENU_CAMERA => { a.cfg.camera = ""; a.keep_settings() }
         MENU_SHOW => a.show_window()
         MENU_SETTINGS => { a.show_window(); a.perform(mut d, .Sheet { sheet: .Settings })? }
+        MENU_UPDATE => { a.show_window(); a.perform(mut d, .Sheet { sheet: .Settings })?; a.perform(mut d, .CheckUpdate)? }
         _ => {
             if id >= MENU_PROJECT {
                 if id - MENU_PROJECT >= a.cards.len() { return }
@@ -661,6 +665,11 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
         }
         .OpenKeySettings => Engine.perm_request(4u32)
         .KeepSettings => a.keep_settings()
+        .CheckUpdate => {
+            let can = Engine.update_can()
+            if can != 0u32 { a.update = Update { state: "failed", error: if can == 1u32 { "You built this copy yourself, so it does not update itself." } else { "Move $PRODUCT to Applications first." } } }
+            else if !d.looking { Engine.update_start(update_feed()); d.looking = true }
+        }
         .Record => {
             if !a.use_area { return a.begin_recording(false, a.set.countdown)? }
             // The sheet stays open behind it, so cancelling comes back to it.
@@ -837,6 +846,28 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
     } catch { e => Answer { ok: false, text: e.message.clone() } }
 }
 
+/// Looks for a new version soon after the start and once a day while open, and puts it in place in a quiet moment.
+/// `move_on` then opens it. Nothing is said when that fails: the user did not ask.
+priv fn App.tend_updates(mut a: App, mut d: Desk) needs { Engine, std.sys.Host } {
+    if a.cfg.synthetic { return }
+    if !d.looking {
+        if d.next_look == 0 { d.next_look = a.now_ns + 10 * SECOND }
+        if a.now_ns < d.next_look { return }
+        d.next_look = a.now_ns + 24 * 3600 * SECOND
+        if a.set.update && Engine.update_can() == 0u32 { Engine.update_start(update_feed()); d.looking = true }
+        return
+    }
+    a.update = update_state()
+    if a.update.state == "ready" {
+        if !a.restful() || d.hearing.len() > 0 || Engine.untouched() < 3.0 { return }
+        let _ = Engine.update_put()
+        a.update = update_state()
+    }
+    if a.update.state == "checking" || a.update.state == "downloading" { return }
+    d.looking = false
+    d.next_look = a.now_ns + (if a.update.state == "failed" { 1 } else { 24 }) * 3600 * SECOND
+}
+
 /// Closes and opens again once a new version is installed, in a quiet moment.
 priv fn App.move_on(mut a: App, d: Desk) needs { Engine, std.sys.Host } {
     if Engine.newer() == 0u32 || !a.restful() || d.hearing.len() > 0 || Engine.untouched() < 3.0 { return }
@@ -856,7 +887,7 @@ priv fn App.resume(mut a: App) needs { Engine, std.sys.Host } {
     a.shown = r.shown
     a.now_ns = mono_ns()
     if r.place.w > 0.0 { Engine.window_put(r.place.x, r.place.y, r.place.w, r.place.h) }
-    a.tell("$PRODUCT is up to date.")
+    a.tell("This is $PRODUCT $VERSION now.")
 }
 
 /// One turn of everything that is not drawing. Returns a new video frame, or 0.
@@ -891,6 +922,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
     }
     a.tend_mic(mut d)
     a.tend_talking(mut d)
+    a.tend_updates(mut d)
     if a.picking {
         if area_choice() is .Some(got) {
             a.picking = false
@@ -1127,6 +1159,20 @@ priv fn check_redone(a: App, what: str) fails { EditError } {
         for c in a.p.clips { got = "$got ${c.start}-${c.end}" }
         fail EditError { message: "The bad part of $what was not left out:$got. ${a.toast}" }
     }
+}
+
+/// Looks for a new version, installs it and says what happened. For scripts/self_update_check.py.
+pub fn update_now() -> str needs { Engine, std.sys.Host } {
+    if Engine.update_can() != 0u32 { return "cannot" }
+    Engine.update_start(update_feed())
+    for _ in 0..3000u64 {
+        Engine.pump(0.01)
+        let u = update_state()
+        if u.state == "none" { return "none" }
+        if u.state == "failed" { return "failed: ${u.error}" }
+        if u.state == "ready" { return if Engine.update_put() == 0 && Engine.newer() == 1u32 { "installed ${u.version}" } else { "failed: ${update_state().error}" } }
+    }
+    "stuck"
 }
 
 /// Talks over a finished project from second 1 for 3 seconds, and once more to change its mind. The made-up

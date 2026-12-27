@@ -73,6 +73,10 @@ pub extern service Engine {
     fn front() = "bs_front"
     fn pump(seconds: f64) = "bs_pump"
     fn newer() -> u32 = "bs_newer"
+    fn update_can() -> u32 = "bs_update_can"
+    fn update_start(feed: [u8]) = "bs_update_start"
+    fn update_state(mut out: [u8]) -> u64 = "bs_update_state"
+    fn update_put() -> i32 = "bs_update_put"
     fn input_waits(ms: u32) -> u32 = "bs_input_waits"
     fn become_newer() = "bs_become"
     fn reopen(front: u32) -> i32 = "bs_reopen"
@@ -161,6 +165,21 @@ pub fn rec_status() -> RecStatus needs { Engine } {
     let b = std.bytes.Bytes.zeroed(4096)
     let n = Engine.rec_status(mut b.slice_mut(0, 4096))
     std.json.decode<RecStatus>(to_text(mut b, n)) ?? RecStatus { state: "failed", seconds: 0.0, error: "The recorder did not answer.", width: 0, height: 0, camera: false }
+}
+
+/// How looking for a new version goes. `state` is empty, `checking`, `none`, `downloading`, `ready` or `failed`.
+@derive(std.Json)
+pub struct Update { pub state: str = "", pub version: str = "", pub error: str = "" }
+
+pub fn update_state() -> Update needs { Engine } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Engine.update_state(mut b.slice_mut(0, 4096))
+    std.json.decode<Update>(to_text(mut b, n)) ?? Update {}
+}
+
+/// Where new versions are announced. `BLOODCAP_FEED` is for tests; the download has to be signed either way.
+pub fn update_feed() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BLOODCAP_FEED") ?? "https://api.github.com/repos/ahmedh01/bloodcap/releases/latest"
 }
 
 /// A recorded voice: how long its file is, and the timeline second it starts at.

@@ -193,13 +193,31 @@ pub fn draw_settings_sheet(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// What the settings say about new versions.
+priv fn update_words(u: Update) -> str {
+    match u.state {
+        "checking" => "Looking…"
+        "downloading" => "Downloading ${u.version}…"
+        "ready" => "${u.version} starts when you close this"
+        "none" => "$VERSION is the newest"
+        _ => "Version $VERSION"
+    }
+}
+
 priv fn settings_card(a: App, mut v: ui.View<Msg>) {
     v.col("in", ui.Box { gap: 10.0 }) { mut v =>
-        say(mut v, "title", "Settings", 18.0, ui.FACE_BOLD, BONE)
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            say(mut v, "title", "Settings", 18.0, ui.FACE_BOLD, BONE)
+            v.space()
+            say(mut v, "version", update_words(a.update), 12.0, ui.FACE_REGULAR, MUTED)
+            press(mut v, "check", "", "Check for updates", true, .Fixed { pt: 132.0 }, 28.0, .Quiet, .CheckUpdate)
+        }
+        if a.update.state == "failed" { say(mut v, "bad", a.update.error, 12.5, ui.FACE_REGULAR, BONE) }
         heading(mut v, "h1", "Countdown before recording")
         choice(mut v, "count", ["Off", "3 seconds", "5 seconds", "10 seconds"], place_of(countdowns(), a.set.countdown)) { i => Msg.Countdown { seconds: countdowns()[i] } }
         flip(mut v, "zooms", "Zoom in where I click", a.set.zooms, .ZoomClicks)
         flip(mut v, "tape", "Tape sound for Redo that", a.set.tape, .TapeSound)
+        flip(mut v, "update", "Install new versions by itself", a.set.update, .UpdateSelf)
         flip(mut v, "agents", "Let AI agents start and stop recordings", a.set.agents_record, .AgentsRecord)
         v.spacer("above h2", .Fill, .Fixed { pt: 2.0 })
         heading(mut v, "h2", "Look of new projects")

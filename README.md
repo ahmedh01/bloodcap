@@ -27,6 +27,10 @@ To update, run it again. An open BloodCap closes and opens again on the same pro
 afresh. If it is recording or exporting, the script waits for up to two minutes first. AI agents move on to the new
 version without a new session.
 
+A copy signed with a certificate also updates itself once there are releases: it downloads the new version, checks that
+the same maker signed it, and opens it when you are not in the middle of something. Settings has a switch for that and a
+button to check now. A copy without a certificate only updates when you run the script.
+
 To try a build without installing it, run `scripts/bundle.sh`, which makes `build/BloodCap.app`.
 
 macOS asks for Screen Recording the first time you
@@ -37,7 +41,9 @@ Projects live in `~/Movies/BloodCap`.
 
 ## Privacy
 
-BloodCap has no account and no analytics, and does not upload your recordings. Speech is turned into words on your
+BloodCap has no account and no analytics, and does not upload your recordings. A signed copy asks GitHub for the
+latest version when it starts and once a day while it is open; that request says nothing about you or your Mac beyond
+what any visit to a website does. Turn off "Install new versions by itself" in Settings to stop it. Speech is turned into words on your
 Mac. If you connect an AI agent, it can read your projects, including their words and pictures of the video, and
 what it reads goes wherever that agent sends its data.
 

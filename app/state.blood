@@ -106,6 +106,9 @@ pub enum Msg {
     Countdown { seconds: u64 }
     ZoomClicks
     TapeSound
+    UpdateSelf
+    /// Look for a new version now.
+    CheckUpdate
     /// New projects look like the open one, or as they did at first.
     KeepLook
     UsualLook
@@ -405,6 +408,7 @@ pub struct App {
     /// Whether the main window is open. The app runs on in the menu bar without it.
     pub shown: bool = true
     pub quitting: bool = false
+    pub update: Update = Update {}
     /// To film this app with a second copy of it: other recorders see its recording panel. `BLOODCAP_FILM=1`.
     pub film: bool = false
 }
@@ -1024,6 +1028,7 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .AgentsRecord => { a.set.agents_record = !a.set.agents_record; a.todo.push(.KeepSettings) }
         .Countdown { seconds } => { a.set.countdown = seconds; a.todo.push(.KeepSettings) }
         .ZoomClicks => { a.set.zooms = !a.set.zooms; a.todo.push(.KeepSettings) }
+        .UpdateSelf => { a.set.update = !a.set.update; a.todo.push(.KeepSettings) }
         .TapeSound => { a.set.tape = !a.set.tape; a.todo.push(.KeepSettings) }
         .KeepLook => { a.set.look = .Some(a.p.style.clone()); a.todo.push(.KeepSettings) }
         .UsualLook => { a.set.look = .None; a.todo.push(.KeepSettings) }
