@@ -1215,6 +1215,51 @@ pub fn voice_check(dir: str) needs { Engine, std.sys.Host } fails { EditError } 
     a.save()
 }
 
+/// Edits a finished project in every way while it plays, and watches the time the app shows. It may wait a moment
+/// for the player, but never goes back or jumps ahead. For scripts/check.sh.
+pub fn play_check(dir: str) needs { Engine, std.sys.Host } fails { EditError } {
+    let a = App.new()
+    let d = Desk {}
+    a.cfg.synthetic = true
+    a.open(dir)
+    a.run_until(mut d, 0.5) { _a => false }
+    a.on(.Play)
+    let what = "Play"
+    for step in 0..8u64 {
+        let (from, last, end) = (a.playhead, a.playhead, a.now_ns + SECOND * 7 / 10)
+        while a.now_ns < end {
+            let was = a.now_ns
+            a.run_until(mut d, 0.001) { _a => false }
+            let most = last + (a.now_ns - was).to_f64() / 1_000_000_000.0 + 0.15
+            if a.playhead < last - 0.02 || a.playhead > most { fail EditError { message: "After $what the time went from $last to ${a.playhead}." } }
+            last = a.playhead
+        }
+        if !a.playing || a.playhead < from + 0.05 { fail EditError { message: "After $what the video stopped at ${a.playhead}." } }
+        // Every edit really happened.
+        if a.undo.len() != [0u64, 1, 2, 3, 4, 3, 4, 5][step] { fail EditError { message: "$what was not done: ${a.toast}" } }
+        match step {
+            0 => { what = "Split"; a.on(.Split) }
+            1 => { what = "Zoom"; a.zoom = a.p.takes[0].zooms[0].id; a.on(.ZoomScale { v: 2.0 }) }
+            2 => { what = "Volume"; a.on(.Pick { clip: a.p.clips[0].id }); a.on(.Volume { v: 0.5 }) }
+            3 => { what = "Delete"; a.on(.Pick { clip: a.p.clips[a.p.clips.len() - 1].id }); a.on(.Delete) }
+            4 => { what = "Undo"; a.on(.Undo) }
+            // Again before the player has finished with the first one.
+            5 => { what = "three edits"; a.on(.Split); a.run_until(mut d, 0.05) { _a => false }; a.on(.Pick { clip: a.p.clips[0].id }); a.on(.Volume { v: 0.8 }); a.run_until(mut d, 0.05) { _a => false }; a.on(.Undo) }
+            6 => {
+                what = "an agent's edit"
+                a.save()
+                let p = load(dir)?
+                let _ = p.split(1.0)?
+                if !save_if_current(dir, mut p)? { fail EditError { message: "The agent could not save." } }
+            }
+            _ => { break }
+        }
+    }
+    a.on(.Play)
+    a.run_until(mut d, 0.1) { _a => false }
+    a.save()
+}
+
 /// Runs the real app off screen through a scripted session and saves pictures of it.
 pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.MacUnsafeHost } {
     let r = ui.app.Runner.open_headless<Win, Msg>()

@@ -558,7 +558,7 @@ int32_t bs_preview_load(const uint8_t *json, size_t n, const float *fr, size_t c
     AVMutableAudioMix *mix = nil; NSString *err = nil;
     AVMutableComposition *c = BuildMedia(p, &mix, &err);
     if (!c) return -2;
-    CMTime was = g_player.currentItem ? g_player.currentTime : kCMTimeZero;
+    CMTime was = T(bs_preview_time());
     BOOL playing = g_player.rate > 0;
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:c];
     item.videoComposition = BuildVideo(p, c, 60); item.audioMix = mix;
@@ -579,10 +579,10 @@ void bs_preview_play(void) {
 }
 void bs_preview_pause(void) { [g_player pause]; }
 // Scrubbing asks for many seeks; run one at a time and jump to the newest.
-static BOOL g_seeking; static double g_want = -1;
+static BOOL g_seeking; static double g_want = -1, g_goal = 0;
 static void SeekNext(void) {
   if (g_seeking || g_want < 0 || !g_player.currentItem) return;
-  double t = g_want; g_want = -1; g_seeking = YES;
+  double t = g_goal = g_want; g_want = -1; g_seeking = YES;
   [g_player seekToTime:T(t) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL ok) {
     dispatch_async(dispatch_get_main_queue(), ^{ g_seeking = NO; SeekNext(); });
   }];
@@ -596,8 +596,10 @@ void bs_preview_seek(double t) {
 }
 CMTimebaseRef BSPreviewClock(void) { return g_player.currentItem.timebase; }
 void BSPreviewMute(BOOL on) { g_player.muted = on; }
+// Until a seek lands the player says where it was, and one that was just given a new edit says 0.
 double bs_preview_time(void) {
   if (g_want >= 0) return g_want;
+  if (g_seeking && g_player.currentItem) return g_goal;
   double t = g_player.currentItem ? CMTimeGetSeconds(g_player.currentTime) : 0;
   return isfinite(t) ? MAX(0, t) : 0;
 }
