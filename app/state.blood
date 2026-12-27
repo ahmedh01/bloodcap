@@ -9,7 +9,7 @@ pub enum Part { Body, Left, Right }
 pub enum Panel { Look, Clip, Words }
 
 @derive(Copy, Eq)
-pub enum Sheet { Closed, Record, Export, Leftover, Doom }
+pub enum Sheet { Closed, Record, Export, Leftover, Doom, Settings }
 
 pub enum StyleEdit {
     Aspect { name: str }
@@ -93,8 +93,16 @@ pub enum Msg {
     UseSystem
     UseCamera { id: str }
     AtPlayhead { on: bool }
-    AgentsRecord
     ExportSize { short: u64 }
+    // settings
+    AgentsRecord
+    Countdown { seconds: u64 }
+    ZoomClicks
+    TapeSound
+    /// New projects look like the open one, or as they did at first.
+    KeepLook
+    UsualLook
+    KeepSettings
     /// Export this shape too, or not.
     ExportShape { aspect: str }
     ExportFill { on: bool }
@@ -368,7 +376,8 @@ pub struct App {
     /// The movies of the last export, or of the one that is running.
     pub exported: Vec<str> = []
     pub hearing: str = ""
-    pub agents_record: bool = false
+    /// What the settings sheet changes. The rest of what is saved is in `cfg` and next to it.
+    pub set: Settings = Settings {}
     pub toast: str = ""
     pub toast_until: u64 = 0
     /// Clicking the message selects these in Finder.
@@ -955,7 +964,13 @@ priv fn App.apply(mut a: App, move m: Msg) fails { EditError } {
         .UseCamera { id } => { a.cfg.camera = id.clone(); a.camera_list = false }
         .ListCameras => { a.camera_list = !a.camera_list; a.mic_list = false }
         .AtPlayhead { on } => a.at_playhead = on
-        .ExportSize { short } => a.short = short
+        .ExportSize { short } => { a.short = short; a.todo.push(.KeepSettings) }
+        .AgentsRecord => { a.set.agents_record = !a.set.agents_record; a.todo.push(.KeepSettings) }
+        .Countdown { seconds } => { a.set.countdown = seconds; a.todo.push(.KeepSettings) }
+        .ZoomClicks => { a.set.zooms = !a.set.zooms; a.todo.push(.KeepSettings) }
+        .TapeSound => { a.set.tape = !a.set.tape; a.todo.push(.KeepSettings) }
+        .KeepLook => { a.set.look = .Some(a.p.style.clone()); a.todo.push(.KeepSettings) }
+        .UsualLook => { a.set.look = .None; a.todo.push(.KeepSettings) }
         .ExportShape { aspect } => {
             let next: Vec<str> = []
             for s in aspects() { if a.shapes.contains(s) != (s == aspect) { next.push(s.clone()) } }

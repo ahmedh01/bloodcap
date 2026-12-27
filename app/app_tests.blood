@@ -460,3 +460,23 @@ test "choosing where the camera shows goes to the clip, and is one undo step for
     a.on(.Undo)
     assert a.p.clips[1].camera == "full" && a.p.clips[0].camera == "corner"
 }
+
+test "settings are kept, and new projects can look like the open one" {
+    let a = an_app()?
+    a.on(.Countdown { seconds: 5 })
+    a.on(.ZoomClicks)
+    a.on(.TapeSound)
+    a.on(.AgentsRecord)
+    a.on(.ExportSize { short: 2160 })
+    assert a.set.countdown == 5 && !a.set.zooms && !a.set.tape && a.set.agents_record && a.short == 2160
+    assert a.todo.len() == 5
+    a.on(.Look { edit: .Aspect { name: "9:16" } })
+    a.on(.KeepLook)
+    a.on(.Look { edit: .Aspect { name: "1:1" } })
+    if a.set.look is .Some(s) { assert s.aspect == "9:16" } else { assert false }
+    a.on(.UsualLook)
+    assert a.set.look is .None
+    // What an older version saved still counts, and nonsense does not.
+    let old = std.json.decode<Settings>("{\"agents_record\":true,\"mic\":false,\"countdown\":99999,\"short\":1}")?.checked()
+    assert old.agents_record && !old.mic && old.countdown == 3 && old.short == 1080 && old.zooms && old.tape
+}

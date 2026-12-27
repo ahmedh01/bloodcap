@@ -136,7 +136,7 @@ priv fn App.file_take(mut a: App, mut d: Desk, id: str, at: Option<f64>) needs {
     let pointer = without_clicks(load_pointer(a.dir, take), skips)
     let before = a.p.clone()
     let clip = a.p.add_take(move take, at)?
-    let _ = a.p.auto_zoom(id, pointer, 1.8)?
+    if a.set.zooms { let _ = a.p.auto_zoom(id, pointer, 1.8)? }
     a.remember(move before, "")
     if skips.len() > 0 {
         // A step of its own, so one undo brings back what "Redo that" left out.
@@ -207,7 +207,7 @@ priv fn panel_spot() -> ui.app.Point needs { Engine } {
 }
 
 priv fn App.keep_settings(a: App) needs { std.sys.Fs, std.sys.Env } {
-    save_settings(Settings { agents_record: a.agents_record, mic: a.cfg.mic, mic_id: a.cfg.mic_id.clone(), mic_name: a.mic_name.clone(), system: a.cfg.system, keys: a.cfg.keys, camera: a.cfg.camera.clone(), area: a.area })
+    save_settings(Settings { mic: a.cfg.mic, mic_id: a.cfg.mic_id.clone(), mic_name: a.mic_name.clone(), system: a.cfg.system, keys: a.cfg.keys, camera: a.cfg.camera.clone(), area: a.area, short: a.short, ..a.set.clone() })
 }
 
 priv fn App.begin_recording(mut a: App, by_agent: bool, wait_s: u64) needs { Engine, std.sys.Host } fails { EditError } {
@@ -338,7 +338,7 @@ priv fn App.redo_that(mut a: App) needs { Engine, std.sys.Fs } fails { EditError
     Engine.replay_stop()
     if calm { a.play_lead_in(); return }
     // The recording is paused and leaves out the app's own sound, so this is never in it.
-    if a.rec is .Some(r) { if r.went_back() { let _ = Engine.replay_tape(r.rewind_takes(), if a.cfg.synthetic { 1u32 } else { 0u32 }) } }
+    if a.rec is .Some(r) { if r.went_back() && a.set.tape { let _ = Engine.replay_tape(r.rewind_takes(), if a.cfg.synthetic { 1u32 } else { 0u32 }) } }
 }
 
 /// Saves the spot the bar was dragged to.
@@ -538,6 +538,7 @@ priv fn App.menu_pick(mut a: App, mut d: Desk, id: u64) needs { Engine, std.sys.
         MENU_SYSTEM => { a.cfg.system = !a.cfg.system; a.keep_settings() }
         MENU_CAMERA => { a.cfg.camera = ""; a.keep_settings() }
         MENU_SHOW => a.show_window()
+        MENU_SETTINGS => { a.show_window(); a.perform(mut d, .Sheet { sheet: .Settings })? }
         _ => {
             if id >= MENU_PROJECT {
                 if id - MENU_PROJECT >= a.cards.len() { return }
@@ -593,12 +594,9 @@ priv fn App.perform(mut a: App, mut d: Desk, move m: Msg) needs { Engine, std.sy
             a.keep_settings()
         }
         .OpenKeySettings => Engine.perm_request(4u32)
-        .AgentsRecord => {
-            a.agents_record = !a.agents_record
-            a.keep_settings()
-        }
+        .KeepSettings => a.keep_settings()
         .Record => {
-            if !a.use_area { return a.begin_recording(false, 3)? }
+            if !a.use_area { return a.begin_recording(false, a.set.countdown)? }
             // The sheet stays open behind it, so cancelling comes back to it.
             a.picking = true
             Engine.area_open(a.area.display.to_u32(), a.area.x, a.area.y, a.area.w, a.area.h)
@@ -737,7 +735,7 @@ priv fn App.serve(mut a: App, mut d: Desk, q: Ask) -> Answer needs { Engine, std
             if a.rec is .Some(r) { return Answer { ok: true, busy: true, text: if r.stopping { "Saving the recording." } else if r.paused { "Paused at ${clock(r.kept())}." } else { "Recording, ${clock(r.kept())} so far.${if r.silent { " The microphone is making no sound." } else { "" }}" } } }
             return Answer { ok: true, text: "Idle. ${a.toast}" }
         }
-        if !a.agents_record { fail EditError { message: "The user has not allowed agents to record. They can turn on \"Let AI agents start and stop recordings\" in the record sheet." } }
+        if !a.set.agents_record { fail EditError { message: "The user has not allowed agents to record. They can turn on \"Let AI agents start and stop recordings\" in $PRODUCT's settings." } }
         if q.verb == "sources" {
             if a.sources is .None { Engine.sources_refresh() }
             for _ in 0..60u64 {
@@ -831,7 +829,7 @@ priv fn App.turn(mut a: App, mut d: Desk) -> u64 needs { Engine, std.sys.Host } 
             a.picking = false
             if got.w > 0.0 {
                 a.area = got
-                let bad: Option<str> = try { a.begin_recording(false, 3)?; .None } catch { e => .Some(e.message.clone()) }
+                let bad: Option<str> = try { a.begin_recording(false, a.set.countdown)?; .None } catch { e => .Some(e.message.clone()) }
                 note_error(mut a, bad)
             }
         }
@@ -910,7 +908,7 @@ pub fn draw_window(id: Win, a: App, mut v: ui.View<Msg>) {
 
 priv fn App.start(mut a: App) needs { std.sys.Host } {
     let s = load_settings()
-    a.agents_record = s.agents_record
+    a.short = s.short
     a.cfg.mic = s.mic
     a.cfg.mic_id = s.mic_id.clone()
     a.mic_name = s.mic_name.clone()
@@ -918,6 +916,7 @@ priv fn App.start(mut a: App) needs { std.sys.Host } {
     a.cfg.keys = s.keys
     a.cfg.camera = s.camera.clone()
     a.area = s.area
+    a.set = move s
     a.film = (std.sys.Env.var("BLOODCAP_FILM") ?? "") == "1"
     a.list()
 }
@@ -1114,7 +1113,7 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
         }
         // Each step gets a second to settle, then its picture is taken.
         let picture = match step {
-            0 => "home", 2 => "editor", 3 => if crops == 0 { "clip" } else if crops == 1 { "cropping" } else if crops == 2 { "cropped" } else if crops == 3 { "aiming" } else { "aimed" }, 4 => "zoom", 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
+            0 => "home", 2 => "editor", 3 => if crops == 0 { "clip" } else if crops == 1 { "cropping" } else if crops == 2 { "cropped" } else if crops == 3 { "aiming" } else { "aimed" }, 4 => if a.sheet is .Settings { "settings" } else { "zoom" }, 5 => if a.sheet is .Export { "" } else if a.mic_list { "mics" } else if a.camera_list { "cameras" } else { "record" }, 6 => if a.sheet is .Export { "export" } else if a.exporting is .None { "exported" } else { "" }, 8 => "hud", 9 => "recording", 10 => if looks == 0 { "paused" } else if looks == 1 { "card start" } else if looks == 2 { "card" } else if looks == 3 { "card rewinding" } else if looks == 5 { "asking" } else if looks == 6 { "hud asking" } else { "" }, 13 => "added", 14 => "tall", 15 => "words", 16 => "spares", 19 => "trash", 24 => "trash project", _ => ""
         }
         if picture.len() > 0 {
             let win: Win = if picture.starts_with("hud") || picture == "recording" || picture == "paused" { .Hud } else if picture.starts_with("card") { .Card } else if picture == "asking" { .Ask } else { .Main }
@@ -1146,7 +1145,20 @@ pub fn ui_check(out: str) -> u8 needs { Engine, std.sys.Host, ui.WindowHost, ui.
                 if !a.p.clips[1].crop.whole() || !a.p.takes[0].zooms[0].follow { std.sys.Stdio.eprintln("ui-check: undo did not take the crop off"); return 1 }
                 a.on(.PickZoom { id: a.p.takes[0].zooms[0].id })
             }
-            4 => { a.on(.AtPlayhead { on: true }); a.on(.Sheet { sheet: .Record }) }
+            4 => {
+                if !(a.sheet is .Settings) {
+                    a.on(.Sheet { sheet: .Settings })
+                    a.on(.Countdown { seconds: 0 })
+                    a.on(.KeepLook)
+                    continue
+                }
+                let kept = load_settings()
+                if kept.countdown != 0 || kept.look != .Some(a.p.style.clone()) { std.sys.Stdio.eprintln("ui-check: the settings were not kept"); return 1 }
+                a.on(.Countdown { seconds: 3 }) // the steps after this are timed
+                a.on(.UsualLook)
+                a.on(.AtPlayhead { on: true })
+                a.on(.Sheet { sheet: .Record })
+            }
             5 => {
                 if a.sheet is .Record { a.on(if a.mic_list { .Sheet { sheet: .Export } } else if a.camera_list { .ListMics } else { .ListCameras }); continue }
                 a.on(.ExportShape { aspect: "9:16" })

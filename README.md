@@ -72,6 +72,7 @@ in recordings an agent starts.
 | Show only your camera | Split where it should start and end, click that clip and choose Full screen under Camera. Hidden leaves the camera out of that clip |
 | Put words on the screen | Text, or T. Type them in the Clip tab and choose bottom, top or a full title. Put \*stars\* around words to colour them. Drag the words on the timeline to move them, or an edge to change how long they show |
 | Play | Space |
+| Change the settings | The gear, or Cmd-comma: the countdown, automatic zooms, the tape sound, what agents may do, how new projects look and the size of exported movies |
 | Undo, redo, duplicate | Cmd-Z, Shift-Cmd-Z, Cmd-D |
 | Cut by word | Words tab: Transcribe, click the first and last word, Cut |
 | Shorts and reels | 9:16, then Fill and follow in Look |
@@ -87,7 +88,7 @@ claude mcp add bloodcap -- /Applications/BloodCap.app/Contents/MacOS/bloodcap mc
 Any MCP client that runs a command works the same way. Then ask things like "cut the pauses, zoom in where I
 click and export it for reels". Agents use the same edits as the window; open projects update live and Cmd-Z
 undoes an agent's edit. Agents can record only while the app is open and "Let AI agents start and stop
-recordings" is on in the record sheet. It is off to begin with, and every recording starts with a countdown
+recordings" is on in Settings. It is off to begin with, and every recording starts with a countdown
 you can cancel. They can record part of a display by giving its position and size.
 
 An agent can also make a whole walkthrough: ask for one, and say which app or page it should show. It records with

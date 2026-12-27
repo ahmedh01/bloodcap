@@ -83,7 +83,6 @@ priv fn record_card(a: App, mut v: ui.View<Msg>) {
             heading(mut v, "h3", "Where it goes")
             choice(mut v, "where", ["At the end", "At the playhead (${clock(a.playhead)})"], if a.at_playhead { 1 } else { 0 }) { i => Msg.AtPlayhead { on: i == 1 } }
         }
-        flip(mut v, "agents", "Let AI agents start and stop recordings", a.agents_record, .AgentsRecord)
         say(mut v, "keys", "In any app: $PAUSE_KEYS pauses and resumes, $STOP_KEYS stops.", 12.0, ui.FACE_REGULAR, MUTED)
         v.row("b", ui.Box { gap: 10.0 }) { mut v =>
             press(mut v, "go", if a.use_area { "rectangle.dashed" } else { "record.circle" }, if a.use_area { "Choose the area" } else { "Start recording" }, true, .Fill, 38.0, .Primary, .Record)
@@ -175,6 +174,52 @@ pub fn draw_doom_sheet(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// The size of exported movies. The last one chosen, here or there, is the one offered next time.
+priv fn size_choice(a: App, mut v: ui.View<Msg>) {
+    choice(mut v, "size", ["720p", "1080p", "1440p", "4K"], place_of(export_sizes(), a.short)) { i => Msg.ExportSize { short: export_sizes()[i] } }
+}
+
+priv fn place_of(all: Vec<u64>, x: u64) -> u64 {
+    for i in 0..all.len() { if all[i] == x { return i } }
+    0
+}
+
+pub fn draw_settings_sheet(a: App, mut v: ui.View<Msg>) {
+    let shade = shade_box(mut v)
+    v.col("sheet", shade) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Sheet { sheet: .Closed })
+        let card = card_box(mut v, 460.0)
+        v.col("card", card) { mut v => settings_card(a, mut v) }
+    }
+}
+
+priv fn settings_card(a: App, mut v: ui.View<Msg>) {
+    v.col("in", ui.Box { gap: 10.0 }) { mut v =>
+        say(mut v, "title", "Settings", 18.0, ui.FACE_BOLD, BONE)
+        heading(mut v, "h1", "Countdown before recording")
+        choice(mut v, "count", ["Off", "3 seconds", "5 seconds", "10 seconds"], place_of(countdowns(), a.set.countdown)) { i => Msg.Countdown { seconds: countdowns()[i] } }
+        flip(mut v, "zooms", "Zoom in where I click", a.set.zooms, .ZoomClicks)
+        flip(mut v, "tape", "Tape sound for Redo that", a.set.tape, .TapeSound)
+        flip(mut v, "agents", "Let AI agents start and stop recordings", a.set.agents_record, .AgentsRecord)
+        v.spacer("above h2", .Fill, .Fixed { pt: 2.0 })
+        heading(mut v, "h2", "Look of new projects")
+        if a.dir.len() > 0 {
+            let same = if a.set.look is .Some(s) { s == a.p.style } else { a.p.style == Style {} }
+            if same { say(mut v, "same", "New projects look like this one.", 12.5, ui.FACE_REGULAR, MUTED) }
+            else { press(mut v, "keep", "paintbrush", "Make new projects look like this one", true, .Fill, 32.0, .Quiet, .KeepLook) }
+        } else if a.set.look is .None { say(mut v, "how", "To choose your own, open a project you like and come back here.", 12.5, ui.FACE_REGULAR, MUTED) }
+        else { say(mut v, "own", "New projects use the look you chose.", 12.5, ui.FACE_REGULAR, MUTED) }
+        if a.set.look is .Some(_) { press(mut v, "usual", "arrow.uturn.backward", "Go back to the standard look", true, .Fill, 32.0, .Quiet, .UsualLook) }
+        v.spacer("above h3", .Fill, .Fixed { pt: 2.0 })
+        heading(mut v, "h3", "Size of exported movies")
+        size_choice(a, mut v)
+        v.spacer("above h4", .Fill, .Fixed { pt: 2.0 })
+        heading(mut v, "h4", "While recording, in any app")
+        say(mut v, "keys", "$PAUSE_KEYS pauses and resumes, $STOP_KEYS stops, $REDO_KEYS is Redo that.", 12.0, ui.FACE_REGULAR, MUTED)
+        press(mut v, "done", "", "Done", true, .Fill, 36.0, .Primary, .Sheet { sheet: .Closed })
+    }
+}
+
 pub fn draw_export_sheet(a: App, mut v: ui.View<Msg>) {
     let shade = shade_box(mut v)
     v.col("sheet", shade) { mut v =>
@@ -187,13 +232,7 @@ pub fn draw_export_sheet(a: App, mut v: ui.View<Msg>) {
 priv fn export_card(a: App, mut v: ui.View<Msg>) {
     v.col("in", ui.Box { gap: 14.0 }) { mut v =>
         say(mut v, "title", "Export", 18.0, ui.FACE_BOLD, BONE)
-        let sizes: Vec<u64> = [720, 1080, 1440, 2160]
-        let on: u64 = 0
-        for i in 0..sizes.len() { if sizes[i] == a.short { on = i } }
-        choice(mut v, "size", ["720p", "1080p", "1440p", "4K"], on) { i =>
-            let all: Vec<u64> = [720, 1080, 1440, 2160]
-            Msg.ExportSize { short: all[i] }
-        }
+        size_choice(a, mut v)
         heading(mut v, "shapes title", "Shapes, one movie for each")
         let well = v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 8.0, pad: ui.Insets.all(2.0) })
         v.row("shapes", ui.Box { gap: 2.0, align: .Center, style: well }) { mut v =>

@@ -18,6 +18,8 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.sheet is .Leftover { draw_leftover_sheet(a, mut v) }
         if a.sheet is .Doom { draw_doom_sheet(a, mut v) }
         if a.sheet is .Export { draw_export_sheet(a, mut v) }
+        if a.sheet is .Settings { draw_settings_sheet(a, mut v) }
+        if a.sheet is .Closed { v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Sheet { sheet: .Settings }) }
         if a.toast.len() > 0 { draw_toast(a, mut v) }
     }
 }
@@ -47,6 +49,7 @@ priv fn draw_home(a: App, mut v: ui.View<Msg>) {
                 say(mut v, "line", "Capture now. Add more later.", 13.5, ui.FACE_REGULAR, MUTED)
             }
             v.space()
+            icon(mut v, "settings", "gearshape", "Settings", false, .Sheet { sheet: .Settings })
             press(mut v, "import", "square.and.arrow.down", "Import a movie", true, .Fixed { pt: 150.0 }, 36.0, .Quiet, .Import)
             press(mut v, "record", "record.circle", "New recording", true, .Fixed { pt: 152.0 }, 36.0, .Primary, .Sheet { sheet: .Record })
         }
@@ -133,6 +136,7 @@ priv fn draw_top(a: App, mut v: ui.View<Msg>) {
             say(mut v, "progress", "Exporting ${percent(x)}", 12.5, ui.FACE_MEDIUM, BRIGHT)
             press(mut v, "stop", "", "Cancel", true, .Fixed { pt: 72.0 }, 32.0, .Quiet, .CancelExport)
         } else {
+            icon(mut v, "settings", "gearshape", "Settings", false, .Sheet { sheet: .Settings })
             press(mut v, "export", "square.and.arrow.up", "Export", true, .Fixed { pt: 98.0 }, 32.0, .Primary, .Sheet { sheet: .Export })
         }
     }

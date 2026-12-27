@@ -16,6 +16,7 @@ pub const MENU_REDO: u64 = 33
 // The same numbers as in native/menu.m, which sends them for a Dock click and Cmd-Q too.
 pub const MENU_SHOW: u64 = 40
 pub const MENU_QUIT: u64 = 41
+pub const MENU_SETTINGS: u64 = 42
 /// Add the project's place in `cards`.
 pub const MENU_PROJECT: u64 = 100
 
@@ -75,6 +76,7 @@ pub fn App.menu(a: App) -> MenuLook {
         items.push(MenuItem {})
         for i in recent(a.cards, 8) { items.push(MenuItem { id: MENU_PROJECT + i, title: a.cards[i].name.clone(), sub: "Open Recent" }) }
         items.push(MenuItem { id: MENU_SHOW, title: "Show $PRODUCT" })
+        items.push(MenuItem { id: MENU_SETTINGS, title: "Settings…" })
     }
     if items.len() > 0 { items.push(MenuItem {}) }
     items.push(MenuItem { id: MENU_QUIT, title: "Quit $PRODUCT" })

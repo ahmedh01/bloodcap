@@ -37,7 +37,7 @@ priv fn write_project(dir: str, p: Project) needs { std.sys.Fs } fails { EditErr
     try { std.sys.Fs.write_atomic("$dir/project.json", std.bytes.of_str(pretty))? } catch { e => fail io_message("save the project", e) }
 }
 
-/// Creates a project and returns its folder. A taken name gets a number.
+/// Creates a project with the look the user chose for new ones, and returns its folder. A taken name gets a number.
 pub fn create(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EditError } {
     let base = "${root_dir()}/${slug(name)}"
     let dir = base.clone()
@@ -47,7 +47,7 @@ pub fn create(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { EditEr
         n += 1
     }
     try { std.sys.Fs.make_dir_all("$dir/takes")? } catch { e => fail io_message("create the project folder", e) }
-    write_project(dir, Project { name: name.clone(), revision: 1 })?
+    write_project(dir, Project { name: name.clone(), revision: 1, style: load_settings().look ?? Style {} })?
     dir
 }
 
